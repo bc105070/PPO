@@ -1,0 +1,6 @@
+{
+  "sigma_min_frac": 0.0,
+  "turn_zero_frac": 0.0,
+  "cost_dom_frac": 0.01,
+  "cash_dom_frac": 0.27
+}
