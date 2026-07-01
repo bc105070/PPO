@@ -1,0 +1,54 @@
+% !TEX root = main.tex
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage[numbers]{natbib}
+\usepackage{hyperref}
+\usepackage{caption}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\title{Simulator-Aware PPO for Portfolio Management under Market Frictions}
+\author{Author information placeholder}
+\date{June 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Reliable portfolio RL depends as much on information timing, wealth accounting, and execution assumptions as on the policy optimizer. This report develops a continuous-action Proximal Policy Optimization (PPO) system with a PatchTST market encoder, executable portfolio constraints, transaction costs, liquidity-aware execution, and recorded training diagnostics. The evaluation uses a time-ordered protocol in which external scorer values are lagged by one trading day, observations before each evaluation period provide feature history only, transaction costs enter wealth once, and metrics begin from initial wealth. On the 2024 development period, the trainable hybrid scorer returned $28.84\%$ with a Sharpe ratio of $1.924$. The same development-selected candidate recorded the highest observed return, $23.85\%$, and Sharpe ratio, $1.187$, in the corrected 2025 holdout re-evaluation, while minimum volatility had the smallest drawdown. A block-bootstrap interval for the hybrid's terminal-wealth advantage over equal weight included zero. The 2025 period cannot be treated as a fully untouched holdout because an earlier invalid run exposed its outcomes. The experiments therefore provide descriptive evidence that scorer-enhanced PPO can rank competitively under the stated simulator and data protocol, but they do not establish stable superiority over classical baselines or generalization across seeds, universes, and market regimes.
+\end{abstract}
+
+\noindent\textbf{Keywords:} reinforcement learning, portfolio management, Proximal Policy Optimization, market frictions, simulator design, technical report
+
+\input{sections/introduction}
+\input{sections/prior_work}
+\input{sections/methodology}
+\input{sections/numerical_studies}
+\input{sections/conclusions}
+
+\appendix
+\input{sections/appendix}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

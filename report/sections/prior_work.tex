@@ -1,0 +1,30 @@
+\section{Prior Work}
+\label{sec:prior-work}
+
+This project sits at the intersection of policy-gradient RL, financial market simulation, and time-series representation learning. The prior work is therefore most useful when organized by what it contributes to the report's claims rather than by chronology alone.
+
+\subsection{Project-specific predecessor}
+
+The present report extends an earlier document from the same FPPO project \citep{fppo_internal2026}. That document introduced the PatchTST--PPO design, its POMDP framing, continuous action mapping, and component ablations. Its analysis centered on end-to-end performance and architectural components. The current report retains that model lineage but examines information timing, simulator accounting, PPO stabilization, and the limits of the empirical evidence. The citation records both the source of the original design and the change in research emphasis.
+
+\subsection{PPO and continuous-action stabilization}
+
+PPO combines actor-critic learning with a clipped surrogate objective intended to limit destabilizing policy steps \citep{schulman2017ppo}. It suits the continuous portfolio action space used here because the policy can parameterize allocations without enumerating discrete trades. Approximate KL divergence, clip fraction, and policy entropy are recorded to assess whether the implementation follows the update behavior expected from PPO \citep{schulman2017ppo}.
+
+PPO does not require a single distributional family for continuous actions. Gaussian policies remain a common reference when downstream transformations impose the final action constraints \citep{petrazzini2021beta}. FPPO follows this pattern: the policy emits unconstrained latent controls, and a portfolio mapping converts them into executable cash, long, and short allocations.
+
+\subsection{Portfolio RL and financial environment design}
+
+Portfolio management has long been used as an RL benchmark because it naturally involves stateful allocation, transaction costs, and delayed rewards. A foundational reference is the portfolio RL formulation of \citet{jiang2017portfolio}, which explicitly models transaction costs and sequential rebalancing. The FinRL line of work extends that perspective into a broader experimental workflow with modular market environments, benchmark discipline, and train--validate--test separation \citep{liu2020finrl, liu2021finrl, liu2022finrlmeta}. These papers are especially relevant to the present report because they motivate friction-aware rewards, realistic trading assumptions, and careful evaluation protocols rather than a single architecture.
+
+Work on richer trading environments provides the basis for FPPO's execution constraints. \citet{amrouni2021abides} report that execution details and market response can alter conclusions about trading agents, while \citet{bao2019liquidation} model practical execution constraints and market impact. FPPO does not reproduce an order book or endogenous market response. Instead, these studies motivate the narrower choice to place costs and a transparent trade-size cap inside the environment rather than assume frictionless execution.
+
+\subsection{Reproducibility and empirical discipline in RL}
+
+Empirical conclusions in RL can change with random seeds, implementation details, and evaluation choices. \citet{henderson2017matters} document the weakness of single-run comparisons. \citet{agarwal2021statistical} show that aggregate performance estimates can remain uncertain even when point estimates appear ordered. \citet{patterson2023empirical} further motivate controlled ablations, comparable baselines, and explicit diagnostic reporting.
+
+These findings determine the evidential standard used here. Diagnostic plots, executable tests, and time-ordered evaluation boundaries are treated as part of the empirical method, and point-estimate rankings are separated from claims of stable superiority.
+
+\subsection{Representation learning as supporting context}
+
+PatchTST supplies the market encoder because its patch-based architecture is designed to summarize long multivariate time-series windows \citep{nie2022patchtst}. The report does not test a claim of architectural novelty. PatchTST is one temporal representation within an RL system whose primary questions concern MDP correctness, simulator realism, and PPO stability. The scorer-enhanced variants are treated in the same way: supervised cross-sectional signals define additional model variants, but they do not replace the RL formulation question.

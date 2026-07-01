@@ -1,0 +1,63 @@
+{
+  "source_dir": "data/market_2015_2025",
+  "output_dir": "data/scorer_f2_selected",
+  "stage": "F2_SELECTED",
+  "feature_names": [
+    "reversal_1d_rank",
+    "momentum_5d_rank",
+    "momentum_20d_rank",
+    "volatility_20d_rank",
+    "range_20d_rank",
+    "volume_shock_20d_rank",
+    "beta_adjusted_momentum_5d_rank",
+    "market_beta_60d_rank",
+    "sp500_momentum_state_x_beta_adjusted_momentum",
+    "sp500_momentum_state_x_market_beta"
+  ],
+  "feature_count": 10,
+  "asset_count": 50,
+  "label": "5-trading-day forward simple return and cross-sectional rank",
+  "normalization": "F0/F1 stock features use per-date cross-sectional ranks in [-1, 1]. F2 macro states use causal 252-day z-scores clipped to [-3, 3], scaled to [-1, 1], and interacted with F1 stock signals. F3 adds causal cross-sectional ranks of residual momentum, correlation, PCA loading, downside volatility, and volume stability.",
+  "no_lookahead": "Features at t use OHLCV at or before t. Labels use close[t+horizon]/close[t]-1.",
+  "label_boundary_policy": "Forward labels must end before the next temporal split. They may end inside the explicit embargo gap.",
+  "splits": {
+    "train": {
+      "rows": 1988,
+      "start": "2016-02-01",
+      "end": "2023-12-21",
+      "rows_removed_for_warmup_or_label": 271,
+      "last_split_date": "2023-12-21",
+      "last_label_end_date": "2023-12-29",
+      "next_split_start": "2024-01-02",
+      "embargo_rows": 5
+    },
+    "valid": {
+      "rows": 247,
+      "start": "2024-01-02",
+      "end": "2024-12-23",
+      "rows_removed_for_warmup_or_label": 0,
+      "last_split_date": "2024-12-23",
+      "last_label_end_date": "2024-12-31",
+      "next_split_start": "2025-01-02",
+      "embargo_rows": 5
+    },
+    "test": {
+      "rows": 245,
+      "start": "2025-01-02",
+      "end": "2025-12-23",
+      "rows_removed_for_warmup_or_label": 5,
+      "last_split_date": "2025-12-31",
+      "last_label_end_date": null,
+      "next_split_start": null,
+      "embargo_rows": null
+    }
+  },
+  "quality": {
+    "feature_nan_count_after_filter": 0,
+    "label_nan_count_after_filter": 0,
+    "feature_min": -1.0,
+    "feature_max": 1.0,
+    "forward_return_min": -0.43088263273239136,
+    "forward_return_max": 0.5166141986846924
+  }
+}

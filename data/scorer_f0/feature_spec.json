@@ -1,0 +1,46 @@
+{
+  "source_dir": "data/market_2015_2025",
+  "output_dir": "data/scorer_f0",
+  "stage": "F0",
+  "feature_names": [
+    "reversal_1d_rank",
+    "momentum_5d_rank",
+    "momentum_20d_rank",
+    "volatility_20d_rank",
+    "range_20d_rank",
+    "volume_shock_20d_rank"
+  ],
+  "feature_count": 6,
+  "asset_count": 50,
+  "label": "5-trading-day forward simple return and cross-sectional rank",
+  "normalization": "per-date cross-sectional average rank scaled to [-1, 1]",
+  "no_lookahead": "Features at t use OHLCV at or before t. Labels use close[t+horizon]/close[t]-1.",
+  "splits": {
+    "train": {
+      "rows": 2239,
+      "start": "2015-02-02",
+      "end": "2023-12-21",
+      "rows_removed_for_warmup_or_label": 20
+    },
+    "valid": {
+      "rows": 247,
+      "start": "2024-01-02",
+      "end": "2024-12-23",
+      "rows_removed_for_warmup_or_label": 0
+    },
+    "test": {
+      "rows": 245,
+      "start": "2025-01-02",
+      "end": "2025-12-23",
+      "rows_removed_for_warmup_or_label": 5
+    }
+  },
+  "quality": {
+    "feature_nan_count_after_filter": 0,
+    "label_nan_count_after_filter": 0,
+    "feature_min": -1.0,
+    "feature_max": 1.0,
+    "forward_return_min": -0.43088263273239136,
+    "forward_return_max": 0.5166141986846924
+  }
+}

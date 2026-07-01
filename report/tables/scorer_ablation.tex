@@ -1,0 +1,16 @@
+\begin{table}[H]
+\centering
+\caption{Scorer component ablation on the 2024 development period. All PPO variants use seed 42, 200 training iterations, and the same training and evaluation splits.}
+\label{tab:scorer-ablation}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Variant & Total Return & Sharpe & Max Drawdown & Mean L1 Turnover \\
+\midrule
+No-Scorer PPO & 0.2053 & 1.8951 & -0.0652 & 0.1097 \\
+Ridge PPO & 0.2294 & 1.6374 & -0.0892 & 0.2788 \\
+Frozen Blend PPO & 0.2528 & 1.7368 & -0.0894 & 0.2836 \\
+Trainable Hybrid PPO & 0.2884 & 1.9242 & -0.0920 & 0.2709 \\
+\bottomrule
+\end{tabular}
+\end{table}

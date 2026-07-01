@@ -1,0 +1,54 @@
+{
+  "source_dir": "data/market_2015_2025",
+  "output_dir": "data/scorer_f2",
+  "stage": "F2",
+  "feature_names": [
+    "reversal_1d_rank",
+    "momentum_5d_rank",
+    "momentum_20d_rank",
+    "volatility_20d_rank",
+    "range_20d_rank",
+    "volume_shock_20d_rank",
+    "beta_adjusted_momentum_5d_rank",
+    "market_beta_60d_rank",
+    "sp500_momentum_state_x_beta_adjusted_momentum",
+    "sp500_momentum_state_x_market_beta",
+    "vix_level_state_x_beta_adjusted_momentum",
+    "vix_level_state_x_market_beta",
+    "yield_change_state_x_beta_adjusted_momentum",
+    "yield_change_state_x_market_beta"
+  ],
+  "feature_count": 14,
+  "asset_count": 50,
+  "label": "5-trading-day forward simple return and cross-sectional rank",
+  "normalization": "F0/F1 stock features use per-date cross-sectional ranks in [-1, 1]. F2 macro states use causal 252-day z-scores clipped to [-3, 3], scaled to [-1, 1], and interacted with F1 stock signals.",
+  "no_lookahead": "Features at t use OHLCV at or before t. Labels use close[t+horizon]/close[t]-1.",
+  "splits": {
+    "train": {
+      "rows": 1988,
+      "start": "2016-02-01",
+      "end": "2023-12-21",
+      "rows_removed_for_warmup_or_label": 271
+    },
+    "valid": {
+      "rows": 247,
+      "start": "2024-01-02",
+      "end": "2024-12-23",
+      "rows_removed_for_warmup_or_label": 0
+    },
+    "test": {
+      "rows": 245,
+      "start": "2025-01-02",
+      "end": "2025-12-23",
+      "rows_removed_for_warmup_or_label": 5
+    }
+  },
+  "quality": {
+    "feature_nan_count_after_filter": 0,
+    "label_nan_count_after_filter": 0,
+    "feature_min": -1.0,
+    "feature_max": 1.0,
+    "forward_return_min": -0.43088263273239136,
+    "forward_return_max": 0.5166141986846924
+  }
+}
