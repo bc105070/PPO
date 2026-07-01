@@ -1,0 +1,31 @@
+\section{Appendix}
+
+\subsection{Recorded report constraints}
+
+The report was drafted to satisfy the following explicit course requirements:
+\begin{itemize}
+  \item the main technical report targets 8--12 pages;
+  \item it must include problem definition and motivation;
+  \item it must include a summary of prior work;
+  \item it must include methodology;
+  \item it must include numerical studies;
+  \item it must include conclusions and limitations.
+\end{itemize}
+
+\subsection{Supplementary diagnostics}
+
+The main body emphasizes end-point metrics and wealth curves, but the FPPO codebase also records PPO health diagnostics and scorer diagnostics that help interpret why a policy succeeded or failed.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\textwidth]{figures/train_ppo_update_diagnostics.png}
+  \caption{Supplementary PPO training diagnostics for the \texttt{long\_only\_relaxed} development run. Approximate KL and clip fraction are tracked to detect unstable policy updates during training.}
+  \label{fig:appendix-ppo-diag}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\textwidth]{figures/selection_ic.png}
+  \caption{Supplementary selection information coefficient for the trainable-hybrid corrected 2025 holdout evaluation. This plot is included as diagnostic context only; the main body does not rely on it as a headline claim.}
+  \label{fig:appendix-selection-ic}
+\end{figure}

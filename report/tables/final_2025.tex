@@ -1,0 +1,20 @@
+\begin{table}[H]
+\centering
+\caption{Corrected 2025 holdout re-evaluation after development-period model selection.}
+\label{tab:final-2025}
+\small
+\begin{tabular}{lccc}
+\toprule
+Model & Total Return & Sharpe & Max Drawdown \\
+\midrule
+Trainable Hybrid PPO & 0.2385 & 1.1872 & -0.1845 \\
+Ridge PPO & 0.2250 & 1.1657 & -0.1872 \\
+Frozen Blend PPO & 0.2152 & 1.0656 & -0.2015 \\
+Equal Weight & 0.1841 & 1.1189 & -0.1638 \\
+Buy-and-Hold & 0.1692 & 1.0660 & -0.1626 \\
+No-Scorer PPO & 0.1688 & 1.0593 & -0.1583 \\
+Risk Parity & 0.1160 & 0.8352 & -0.1465 \\
+Min-Vol & 0.0109 & 0.1489 & -0.1421 \\
+\bottomrule
+\end{tabular}
+\end{table}

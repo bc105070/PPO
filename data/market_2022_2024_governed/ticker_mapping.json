@@ -1,0 +1,213 @@
+{
+  "assets": {
+    "asset_0": {
+      "ticker": "AAPL",
+      "index": 0
+    },
+    "asset_1": {
+      "ticker": "MSFT",
+      "index": 1
+    },
+    "asset_2": {
+      "ticker": "AMZN",
+      "index": 2
+    },
+    "asset_3": {
+      "ticker": "GOOGL",
+      "index": 3
+    },
+    "asset_4": {
+      "ticker": "GOOG",
+      "index": 4
+    },
+    "asset_5": {
+      "ticker": "NVDA",
+      "index": 5
+    },
+    "asset_6": {
+      "ticker": "META",
+      "index": 6
+    },
+    "asset_7": {
+      "ticker": "BRK-B",
+      "index": 7
+    },
+    "asset_8": {
+      "ticker": "JPM",
+      "index": 8
+    },
+    "asset_9": {
+      "ticker": "V",
+      "index": 9
+    },
+    "asset_10": {
+      "ticker": "PG",
+      "index": 10
+    },
+    "asset_11": {
+      "ticker": "XOM",
+      "index": 11
+    },
+    "asset_12": {
+      "ticker": "CVX",
+      "index": 12
+    },
+    "asset_13": {
+      "ticker": "LLY",
+      "index": 13
+    },
+    "asset_14": {
+      "ticker": "AVGO",
+      "index": 14
+    },
+    "asset_15": {
+      "ticker": "HD",
+      "index": 15
+    },
+    "asset_16": {
+      "ticker": "KO",
+      "index": 16
+    },
+    "asset_17": {
+      "ticker": "PEP",
+      "index": 17
+    },
+    "asset_18": {
+      "ticker": "ABBV",
+      "index": 18
+    },
+    "asset_19": {
+      "ticker": "COST",
+      "index": 19
+    },
+    "asset_20": {
+      "ticker": "MRK",
+      "index": 20
+    },
+    "asset_21": {
+      "ticker": "MCD",
+      "index": 21
+    },
+    "asset_22": {
+      "ticker": "BAC",
+      "index": 22
+    },
+    "asset_23": {
+      "ticker": "CRM",
+      "index": 23
+    },
+    "asset_24": {
+      "ticker": "PFE",
+      "index": 24
+    },
+    "asset_25": {
+      "ticker": "ADBE",
+      "index": 25
+    },
+    "asset_26": {
+      "ticker": "CSCO",
+      "index": 26
+    },
+    "asset_27": {
+      "ticker": "TMO",
+      "index": 27
+    },
+    "asset_28": {
+      "ticker": "WMT",
+      "index": 28
+    },
+    "asset_29": {
+      "ticker": "DIS",
+      "index": 29
+    },
+    "asset_30": {
+      "ticker": "ACN",
+      "index": 30
+    },
+    "asset_31": {
+      "ticker": "NFLX",
+      "index": 31
+    },
+    "asset_32": {
+      "ticker": "ABT",
+      "index": 32
+    },
+    "asset_33": {
+      "ticker": "DHR",
+      "index": 33
+    },
+    "asset_34": {
+      "ticker": "TXN",
+      "index": 34
+    },
+    "asset_35": {
+      "ticker": "NKE",
+      "index": 35
+    },
+    "asset_36": {
+      "ticker": "LIN",
+      "index": 36
+    },
+    "asset_37": {
+      "ticker": "NEE",
+      "index": 37
+    },
+    "asset_38": {
+      "ticker": "PM",
+      "index": 38
+    },
+    "asset_39": {
+      "ticker": "INTC",
+      "index": 39
+    },
+    "asset_40": {
+      "ticker": "AMD",
+      "index": 40
+    },
+    "asset_41": {
+      "ticker": "AMGN",
+      "index": 41
+    },
+    "asset_42": {
+      "ticker": "UNH",
+      "index": 42
+    },
+    "asset_43": {
+      "ticker": "IBM",
+      "index": 43
+    },
+    "asset_44": {
+      "ticker": "QCOM",
+      "index": 44
+    },
+    "asset_45": {
+      "ticker": "HON",
+      "index": 45
+    },
+    "asset_46": {
+      "ticker": "CAT",
+      "index": 46
+    },
+    "asset_47": {
+      "ticker": "LOW",
+      "index": 47
+    },
+    "asset_48": {
+      "ticker": "RTX",
+      "index": 48
+    },
+    "asset_49": {
+      "ticker": "COP",
+      "index": 49
+    }
+  },
+  "macro_tickers": [
+    "^GSPC",
+    "^VIX",
+    "^TNX",
+    "DX-Y.NYB",
+    "GC=F",
+    "CL=F"
+  ],
+  "survivorship_bias_warning": "This is a fixed universe of current large-cap stocks and is not point-in-time index membership. Historical results may contain survivorship bias."
+}

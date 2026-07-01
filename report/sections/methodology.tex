@@ -1,0 +1,70 @@
+\section{Methodology}
+\label{sec:methodology}
+
+\subsection{Problem formulation}
+
+The project formulates portfolio allocation as a partially observable Markov decision process. This choice follows both the earlier FPPO write-up and the broader intuition that real markets expose only noisy observations rather than a fully observed latent state \citep{jiang2017portfolio, fppo_internal2026}. Full market state is never directly observed, so the agent acts on a belief state built from a rolling feature window and internal portfolio variables. At time step $t$, the environment presents a state
+\[
+s_t = \left(x_{t-L:t-1}, w_{t-1}, W_t, D_t, \tau_t, c_{t-1}\right),
+\]
+where $x_{t-L:t-1}$ is the recent market feature window ending at the previous trading day, $w_{t-1}$ is the previous portfolio weight vector, $W_t$ is current wealth, $D_t$ is running drawdown, $\tau_t$ summarizes recent turnover and cash-age information, and $c_{t-1}$ stores recent cost diagnostics. Market features and external scorer inputs end at $t-1$, while the account variables are marked immediately before the idealized date-$t$ close execution. The action is formed before observing the return from $t$ to $t+1$. This indexing convention is enforced in both training and sequential backtesting and is recorded in each run manifest. The restriction is important because financial RL environments can otherwise leak future information through feature construction or rebalance timing, which would make the learned policy much less meaningful \citep{liu2022finrlmeta, patterson2023empirical}.
+
+\subsection{Action space and executable portfolio mapping}
+
+The policy does not output final portfolio weights directly. It emits a continuous latent action vector with four components: a cash allocation, a long-side asset distribution, a short-side asset distribution, and a short-intensity scalar. The portfolio mapping separates stochastic policy optimization from feasibility constraints on cash, leverage, and long/short normalization. This arrangement follows continuous-action PPO designs in which the policy distribution remains simple and a downstream transformation enforces the application-specific action space \citep{schulman2017ppo, petrazzini2021beta}.
+
+The resulting executable portfolio can be summarized as
+\[
+w_t^{\mathrm{exec}} = \left[c_t;\, (1-c_t)\left((1-s_t)p_t - s_t n_t\right)\right],
+\]
+where $c_t$ is cash weight, $p_t$ and $n_t$ are normalized long and short distributions, and $s_t$ is short intensity. In the current default configuration, shorting remains available but is not forced through a target short exposure. This keeps short exposure as a learned capability rather than an externally imposed objective.
+
+\subsection{Transition dynamics and simulator realism}
+
+The transition constructs the action from lagged market information and the current account state, executes it at the date-$t$ close, and settles wealth with the return from $t$ to $t+1$. This order prevents the date-$t$ market feature vector or scorer output from entering the same-date action. The simulator computes transaction costs, updates the number of shares, recomputes portfolio weights from current wealth and holdings, and then advances the environment state. Portfolio RL and FinRL formulations motivate placing these accounting rules inside the transition because the environment determines which trading behavior receives reward \citep{jiang2017portfolio, liu2020finrl, liu2021finrl}.
+
+Several realism-oriented design choices are central to the report. First, wealth updates are scaled by current wealth, so the economic meaning of a given trade depends on the account size. Second, transaction costs are applied directly to realized wealth, which makes the reward reflect executable net performance instead of a frictionless target allocation; that choice is directly motivated by earlier portfolio-RL formulations and by financial RL benchmark design \citep{jiang2017portfolio, liu2022finrlmeta}. Third, the simulator includes a participation cap based on execution-date reported volume. A single trade cannot exceed a fixed fraction of this volume proxy, so infeasible one-step reallocations are clipped before reward computation. The proxy is used only by the execution layer and is not a policy feature. It is less realistic than a lagged rolling ADV forecast or an order-book model, but it provides a transparent bound on one-step trade size and is qualitatively aligned with work arguing that execution assumptions matter for RL trading conclusions \citep{amrouni2021abides, bao2019liquidation}.
+
+\subsection{Reward design}
+
+Let $g_{t+1}=1+(w_t^{\mathrm{exec,risk}})^\top R_{t+1}$ denote the gross portfolio multiplier before trading cost, and let $C_t$ be the total monetary execution cost. The accounting transition is
+\[
+W_{t+1}=W_t g_{t+1}-C_t.
+\]
+Transaction cost therefore enters realized wealth exactly once. The environment reward is
+\[
+r_t^{\mathrm{env}}
+= \log\!\left(\frac{\max(W_{t+1},\varepsilon)}{\max(W_t,\varepsilon)}\right)
+-\lambda_{\mathrm{dd}}D_{t+1}
+-\lambda_{\mathrm{to}}\lVert w_t^{\mathrm{exec}}-w_{t-1}\rVert_1
+-\lambda_{\mathrm{cash}}c_t a_t^{\mathrm{cash}},
+\]
+where $D_{t+1}$ is current drawdown and $a_t^{\mathrm{cash}}$ counts consecutive high-cash steps, capped by the training episode length so that evaluation cannot create an unseen penalty scale. The implementation calls the full $\ell_1$ weight change ``turnover'' because this is the quantity used by the reward. For economic reporting, it also records one-way turnover as one half of that value. Costs are not subtracted again from the log-wealth term.
+
+The PPO training reward may additionally subtract a short-target dual penalty and a long--short overlap penalty,
+\[
+r_t^{\mathrm{train}}=r_t^{\mathrm{env}}-P_t^{\mathrm{short}}-P_t^{\mathrm{sep}}.
+\]
+The default short target is zero, so shorting remains available but is not forced. Not every shaping term is active in every experiment. This separation makes it possible to distinguish economic accounting from optional behavioral regularization, while preserving the log-wealth motivation of classic portfolio RL \citep{jiang2017portfolio, fppo_internal2026}.
+
+Reward design is part of the financial decision problem because it determines both the policy objective and the effect of accounting errors on learning. Turnover, drawdown, and cash penalties are therefore specified with the MDP rather than treated as implementation details. With timing and accounting fixed, downside-risk objectives such as CVaR or optimized certainty equivalents become testable extensions of the same environment \citep{wang2023cvar, wang2024oce}.
+
+\subsection{Policy architecture and PPO training}
+
+The market encoder is PatchTST-based, with portfolio state variables concatenated after temporal encoding. Its patch-based representation summarizes the rolling financial window before the account state enters the actor and critic \citep{nie2022patchtst}. The experiments evaluate the full actor-critic pipeline rather than attribute performance to PatchTST alone.
+
+Training uses PPO with generalized advantage estimation (GAE), value-function regression, entropy regularization, and clipped policy updates \citep{schulman2017ppo}. PPO is used here not because it is guaranteed to be optimal for finance, but because it provides a widely understood continuous-control baseline whose step-size control and diagnostics make failure modes easier to inspect than in a less standardized RL setup \citep{schulman2017ppo, henderson2017matters}. The implementation logs several training-health diagnostics, including approximate KL divergence, clip fraction, policy entropy, and value explained variance. It also supports a schedule for the maximum action noise scale. When a minibatch exceeds the KL threshold, the implementation rejects that optimizer step before parameters are changed rather than updating first and stopping afterward. These diagnostics are important because empirical RL work repeatedly shows that conclusions can shift with training instability, seed sensitivity, and hidden implementation choices \citep{henderson2017matters, agarwal2021statistical, patterson2023empirical}.
+
+Training samples random 64-step market segments and resets wealth and holdings to all cash at each episode boundary. GAE treats that boundary as terminal. This finite-horizon training design increases the number of distinct starting periods seen by PPO, but it is an approximation to the continuous one-year evaluation path and is therefore part of the study's validity boundary rather than a claim of exact deployment equivalence.
+
+\subsection{Optional scorer-enhanced system}
+
+The scorer extension adds a supervised cross-sectional signal to the PPO pipeline. Ridge scores and a 75\% Ridge--25\% Portfolio-TCN blend are frozen before PPO training, while the trainable hybrid adds a bounded residual scorer that is updated jointly with the policy. Every external score used for a rebalance at date $t$ is taken from date $t-1$. This lag is necessary because the supervised scorer uses close, high, low, volume, and macro closing values that are unavailable before the date-$t$ close. During training only, the learned and hybrid scorers receive an auxiliary cross-sectional rank-correlation loss against the subsequent return. That return is a training label, not an input to the policy or scorer at inference time. Tied target returns receive average ranks so the loss is invariant to the arbitrary ordering of equal observations.
+
+The supervised scorer uses a five-trading-day forward label. The dataset builder verifies that each label ends before the next temporal split; the current train--development and development--test boundaries each contain a five-trading-day embargo. This rule prevents the last training labels from using 2024 prices and the last development labels from using 2025 prices.
+
+The scorer is disabled by default. In that case no random or constant score is interpreted as an active selection signal, and scorer-specific IC and top-$k$ diagnostics are reported as zero rather than as meaningful evidence. The trainable hybrid was retained as the scorer-enhanced candidate after the corrected 2024 development comparison. The scorer remains an optional extension because simulator design and PPO stability, rather than one representation model, are the main questions of the report.
+
+\subsection{Reproducibility and decision-level audit trail}
+
+Each training and evaluation directory contains a machine-readable manifest with the effective configuration, command, runtime versions, data and checkpoint hashes, source-code hashes, model asset order, information timing, and reward convention. The backtest also records target-to-execution distance, gross and net exposure, one-way turnover, scorer-induced latent-action and target-weight shifts, and every reward component for each date. The target-weight counterfactual removes only the direct inference-time scorer mapping while holding the policy output fixed; it does not claim to remove the effect of scorer-assisted training on policy parameters. A companion command converts any recorded row into a readable decision note listing the largest long and short positions and separating information available at decision time from next-period outcome diagnostics. These artifacts do not make the policy intrinsically causal or transparent, but they make implementation choices and individual decisions traceable enough to audit and defend.
