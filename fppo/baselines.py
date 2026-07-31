@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+"""Classical allocation baselines evaluated through the same execution ledger.
+
+Baselines generate target risky weights only. Shared execution/reward functions
+then apply rounding, liquidity limits, costs, wealth updates, and metrics so
+comparisons to PPO use identical market frictions.
+"""
+
 import json
 from pathlib import Path
 
@@ -14,6 +21,7 @@ from .reward import compute_reward_terms
 
 
 def _project_to_simplex(v: np.ndarray) -> np.ndarray:
+    """Project a vector onto non-negative weights summing to one."""
     v = np.asarray(v, dtype=np.float64)
     if v.size == 0:
         return v
@@ -35,6 +43,7 @@ def _project_to_simplex(v: np.ndarray) -> np.ndarray:
 
 
 def _shrink_cov(window_returns: np.ndarray, ridge: float = 1e-4) -> np.ndarray:
+    """Estimate a stable covariance matrix for short historical windows."""
     x = np.asarray(window_returns, dtype=np.float64)
     if x.ndim != 2 or x.shape[1] == 0:
         return np.zeros((0, 0), dtype=np.float64)
@@ -62,6 +71,7 @@ def _buy_and_hold_weights(n_assets: int) -> np.ndarray:
 
 
 def _min_vol_weights(window_returns: np.ndarray, n_iter: int = 250) -> np.ndarray:
+    """Solve a long-only minimum-variance approximation by projected gradients."""
     n_assets = window_returns.shape[1]
     if n_assets == 0:
         return np.zeros(0, dtype=np.float64)
@@ -141,6 +151,7 @@ def _run_rebalanced_baseline_backtest(
     strategy_name: str,
     weight_fn,
 ) -> None:
+    """Sequentially execute a baseline through the same accounting path as PPO."""
     out_dir.mkdir(parents=True, exist_ok=True)
     n_assets = prices.shape[1]
     T = prices.shape[0]
@@ -159,6 +170,8 @@ def _run_rebalanced_baseline_backtest(
     logs = []
     weight_list = []
 
+    # At t, form a target from history through t-1, trade at prices[t], and
+    # settle against returns[t+1], matching the PPO evaluation convention.
     for t in range(win_len, T - 1):
         risk_w = weight_fn(t)
         w_exec = _as_weight_tensor(np.asarray(risk_w, dtype=np.float64), device)

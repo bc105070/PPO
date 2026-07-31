@@ -1,5 +1,22 @@
 from __future__ import annotations
 
+"""Create leakage-safe datasets for the supervised cross-sectional scorer.
+
+This script prepares a *prediction* task that can optionally supply a signal
+to PPO; it does not train PPO and it does not decide final portfolio weights.
+For every date ``t`` and asset ``i``, it creates:
+
+* ``X[t, i, :]``: information from asset OHLCV (and optional macro data) known
+  at or before ``t``; and
+* ``y[t, i]``: the outcome over the following ``horizon`` trading days.
+
+The central timing contract is therefore ``features at t -> label from t to
+t+horizon``.  Because a future label may cross a train/validation/test border,
+this file explicitly validates a temporal embargo before writing each split.
+That check is what makes a fitted scorer's reported validation/test result a
+time-respecting experiment rather than a random-table prediction exercise.
+"""
+
 import argparse
 import json
 from pathlib import Path
@@ -9,6 +26,9 @@ import numpy as np
 import pandas as pd
 
 
+# F0 is the smallest, asset-only baseline.  Names are persisted alongside the
+# NumPy arrays, so a scorer/checkpoint can be interpreted without relying on
+# a hard-coded feature-column convention.
 FEATURE_NAMES = [
     "reversal_1d_rank",
     "momentum_5d_rank",
@@ -17,6 +37,10 @@ FEATURE_NAMES = [
     "range_20d_rank",
     "volume_shock_20d_rank",
 ]
+
+# -----------------------------------------------------------------------------
+# Feature-set contracts: F0 is price/volume only; F1–F3 add market context.
+# -----------------------------------------------------------------------------
 
 F1_FEATURE_NAMES = FEATURE_NAMES + [
     "beta_adjusted_momentum_5d_rank",
@@ -44,6 +68,12 @@ F3_FEATURE_NAMES = F2_SELECTED_FEATURE_NAMES + [
 
 
 def _asset_indices(columns: Sequence[str]) -> list[int]:
+    """Return the fixed asset axis after validating ``asset_0`` ... numbering.
+
+    The scorer stores plain arrays rather than labelled DataFrames.  Requiring
+    contiguous zero-based indices makes array column ``i`` unambiguously mean
+    ``asset_i`` in features, labels, ticker mapping, and later PPO alignment.
+    """
     indices = {
         int(column.split("_")[1])
         for column in columns
@@ -58,6 +88,12 @@ def _asset_indices(columns: Sequence[str]) -> list[int]:
 
 
 def _matrix(frame: pd.DataFrame, indices: Sequence[int], field: str) -> np.ndarray:
+    """Extract one aligned OHLCV field as a float64 ``[time, asset]`` matrix.
+
+    ``float64`` is used while rolling statistics are built to reduce numerical
+    accumulation error; the final model-ready feature/label arrays are cast to
+    float32 before they are stored.
+    """
     columns = [f"asset_{index}_{field}" for index in indices]
     missing = [column for column in columns if column not in frame.columns]
     if missing:
@@ -66,10 +102,22 @@ def _matrix(frame: pd.DataFrame, indices: Sequence[int], field: str) -> np.ndarr
 
 
 def cross_sectional_rank(values: np.ndarray) -> np.ndarray:
-    """Average-rank each date across assets and scale the result to [-1, 1]."""
+    """Rank assets *within each date* and scale ranks to ``[-1, 1]``.
+
+    If five assets have same-day values ``[2, 4, 1, 3, 5]``, their ranks are
+    ``[2, 4, 1, 3, 5]`` and the scaled values become ``[-0.5, 0.5, -1, 0, 1]``.
+    This removes common market-wide level shifts and makes the scorer learn
+    "which stock looks strongest today" rather than absolute units.  Ties use
+    their average rank.  Ranking occurs only across assets on the same date;
+    it never accesses another date, future or otherwise.
+    """
     if values.ndim != 2:
         raise ValueError(f"Expected [time, asset] values, got shape {values.shape}.")
+    # Ranking is performed independently per date, so no future cross-section is used.
     ranked = pd.DataFrame(values).rank(axis=1, method="average").to_numpy(dtype=np.float64)
+    # With N finite assets: rank 1 maps to -1 and rank N maps to +1.  If only
+    # one asset is finite, ranking conveys no cross-sectional information, so
+    # return zero instead of creating a meaningless extreme value.
     counts = np.isfinite(values).sum(axis=1, keepdims=True).astype(np.float64)
     denominator = np.maximum(counts - 1.0, 1.0)
     normalized = 2.0 * (ranked - 1.0) / denominator - 1.0
@@ -79,6 +127,13 @@ def cross_sectional_rank(values: np.ndarray) -> np.ndarray:
 
 
 def _rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
+    """Trailing per-asset mean; first ``window-1`` rows stay NaN.
+
+    ``min_periods=window`` deliberately differs from the PPO feature builder:
+    the scorer removes warm-up rows instead of estimating a 20-day statistic
+    from only two early observations.  This makes all retained examples have
+    the intended information history.
+    """
     return (
         pd.DataFrame(values)
         .rolling(window=window, min_periods=window)
@@ -88,6 +143,7 @@ def _rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _rolling_std(values: np.ndarray, window: int) -> np.ndarray:
+    """Trailing population standard deviation, retaining NaN during warm-up."""
     return (
         pd.DataFrame(values)
         .rolling(window=window, min_periods=window)
@@ -97,6 +153,12 @@ def _rolling_std(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _rolling_zscore_1d(values: np.ndarray, window: int = 252) -> np.ndarray:
+    """Causally standardize one macro series against its trailing history.
+
+    For example, a high VIX level is judged relative to the previous 252
+    trading days, rather than against the full 2015--2025 sample.  The latter
+    would leak future regime information into early dates.
+    """
     series = pd.Series(values, dtype=np.float64)
     mean = series.rolling(window, min_periods=window).mean()
     std = series.rolling(window, min_periods=window).std(ddof=0)
@@ -108,6 +170,14 @@ def _rolling_beta(
     market_returns: np.ndarray,
     window: int = 60,
 ) -> np.ndarray:
+    """Estimate each asset's trailing beta to aligned market returns.
+
+    For every date and asset this implements ``cov(asset, market)/var(market)``
+    over the preceding ``window`` returns.  A beta near 1 means the asset has
+    recently moved much like the market; a beta near 0 means weak market
+    sensitivity.  Near-zero market variance produces NaN instead of an
+    unstable division, and such warm-up/problem rows are filtered later.
+    """
     if asset_returns.ndim != 2 or market_returns.ndim != 1:
         raise ValueError("Expected asset returns [time, asset] and market returns [time].")
     if asset_returns.shape[0] != market_returns.shape[0]:
@@ -115,6 +185,8 @@ def _rolling_beta(
 
     asset_frame = pd.DataFrame(asset_returns)
     market_series = pd.Series(market_returns)
+    # E[xy] - E[x]E[y] is covariance.  All rolling operations end at the
+    # current row, hence beta_t is available once that day's return is known.
     asset_mean = asset_frame.rolling(window, min_periods=window).mean()
     market_mean = market_series.rolling(window, min_periods=window).mean()
     cross_mean = asset_frame.mul(market_series, axis=0).rolling(window, min_periods=window).mean()
@@ -134,12 +206,19 @@ def build_f0_features(
     low: np.ndarray,
     volume: np.ndarray,
 ) -> np.ndarray:
-    """Build the six causal F0 features as [time, asset, feature]."""
+    """Build F0: six asset-only causal features, shape ``[T, N, 6]``.
+
+    F0 is the controlled baseline: it needs only the selected assets' OHLCV
+    data, with no benchmark, VIX, yield, or cross-asset structure inputs.  All
+    six raw indicators are cross-sectionally ranked per date before return.
+    """
     if not (close.shape == high.shape == low.shape == volume.shape):
         raise ValueError("OHLCV matrices must have identical shapes.")
     if close.ndim != 2:
         raise ValueError(f"Expected [time, asset] OHLCV matrices, got {close.shape}.")
 
+    # Each shift compares today with an earlier price.  The leading rows are
+    # invalid by design because the requested history does not yet exist.
     returns_1d = np.full_like(close, np.nan, dtype=np.float64)
     returns_1d[1:] = close[1:] / close[:-1] - 1.0
 
@@ -150,12 +229,17 @@ def build_f0_features(
     momentum_20d[20:] = close[20:] / close[:-20] - 1.0
 
     volatility_20d = _rolling_std(returns_1d, 20)
+    # Range is normalized by price, making a $2 intraday range comparable
+    # across a $20 and a $200 stock.
     intraday_range = (high - low) / np.maximum(close, 1e-12)
     range_20d = _rolling_mean(intraday_range, 20)
 
     log_volume = np.log1p(np.maximum(volume, 0.0))
     volume_shock = log_volume - _rolling_mean(log_volume, 20)
 
+    # Feature 0 negates one-day return: a stock that fell most yesterday ranks
+    # highest, expressing a short-horizon reversal hypothesis.  The other
+    # features encode medium-term trend, risk/range, and unusual volume.
     raw_features = [
         -returns_1d,
         momentum_5d,
@@ -176,7 +260,13 @@ def build_f1_features(
     market_close: np.ndarray,
     beta_window: int = 60,
 ) -> np.ndarray:
-    """Append beta-adjusted five-day strength and rolling market beta to F0."""
+    """Build F1 by appending market-relative strength and rolling beta to F0.
+
+    ``beta_adjusted_momentum = asset_5d_momentum - beta * market_5d_momentum``
+    asks whether an asset outperformed what its recent market exposure would
+    predict.  The second addition exposes beta itself, so the scorer can learn
+    different rankings in high- and low-market-sensitivity stocks.
+    """
     if market_close.ndim != 1 or market_close.shape[0] != close.shape[0]:
         raise ValueError("market_close must be a one-dimensional series aligned with assets.")
 
@@ -191,6 +281,7 @@ def build_f1_features(
     asset_momentum_5d[5:] = close[5:] / close[:-5] - 1.0
     market_momentum_5d = np.full(market_close.shape[0], np.nan, dtype=np.float64)
     market_momentum_5d[5:] = market_close[5:] / market_close[:-5] - 1.0
+    # ``[:, None]`` broadcasts the one market return across all asset columns.
     beta_adjusted_momentum = asset_momentum_5d - beta * market_momentum_5d[:, None]
 
     additions = np.stack(
@@ -213,7 +304,16 @@ def build_f2_features(
     yield_close: np.ndarray,
     norm_window: int = 252,
 ) -> np.ndarray:
-    """Append six compact macro-regime interactions to F1."""
+    """Build F2 by appending six macro-regime interactions to F1.
+
+    F2 first converts three market-state variables into causal 252-day
+    z-scores: S&P 500 20-day momentum, log VIX level, and 20-day yield change.
+    Each state is then multiplied by two asset-specific F1 signals.  This does
+    not simply tell the scorer "VIX is high" (that value is identical for all
+    assets on one date and would vanish under ranking); it asks, for example,
+    whether beta-adjusted momentum has a different implication when VIX is
+    unusually high.
+    """
     f1 = build_f1_features(close, high, low, volume, sp500_close)
     timeline = close.shape[0]
     for name, series in {
@@ -235,6 +335,8 @@ def build_f2_features(
         _rolling_zscore_1d(vix_log_level, window=norm_window),
         _rolling_zscore_1d(yield_change_20d, window=norm_window),
     ]
+    # Cap exceptional macro observations and scale all states to [-1, 1], so a
+    # single crisis observation cannot dominate the linear scorer's input.
     macro_states = [np.clip(state, -3.0, 3.0) / 3.0 for state in macro_states]
 
     beta_adjusted_momentum = f1[:, :, 6].astype(np.float64)
@@ -257,6 +359,12 @@ def build_f2_selected_features(
     vix_close: np.ndarray,
     yield_close: np.ndarray,
 ) -> np.ndarray:
+    """Return the pre-registered first ten F2 features used by the F3 base.
+
+    This is feature selection by a fixed column contract, not selection made
+    after observing a test result.  It keeps F3 compact while retaining F0,
+    F1, and the first two macro interactions.
+    """
     return build_f2_features(
         close,
         high,
@@ -272,11 +380,19 @@ def _rolling_cross_asset_structure(
     asset_returns: np.ndarray,
     window: int = 60,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute causal average correlation and first PCA loading per asset."""
+    """Compute causal cross-asset correlation and first-PCA loading.
+
+    At each eligible date this forms a correlation matrix from only the last
+    ``window`` return rows.  For every asset it returns (1) average correlation
+    with the other assets and (2) its loading on the broad first principal
+    component.  These quantify crowding/common-factor exposure rather than a
+    stock's stand-alone trend.
+    """
     timeline, asset_count = asset_returns.shape
     average_correlation = np.full_like(asset_returns, np.nan, dtype=np.float64)
     first_loading = np.full_like(asset_returns, np.nan, dtype=np.float64)
     for end in range(window - 1, timeline):
+        # Inclusive historical slice; no row after ``end`` is included.
         sample = asset_returns[end - window + 1 : end + 1]
         if not np.isfinite(sample).all():
             continue
@@ -289,7 +405,8 @@ def _rolling_cross_asset_structure(
         ) / max(asset_count - 1, 1)
         eigenvalues, eigenvectors = np.linalg.eigh(correlation)
         loading = eigenvectors[:, int(np.argmax(eigenvalues))]
-        # Fix the arbitrary eigenvector sign using the broad-market direction.
+        # An eigenvector and its negative represent the same PCA component.
+        # Choose a consistent sign so the feature does not flip arbitrarily.
         if loading.sum() < 0.0:
             loading = -loading
         first_loading[end] = loading
@@ -306,7 +423,13 @@ def build_f3_features(
     yield_close: np.ndarray,
     structure_window: int = 60,
 ) -> np.ndarray:
-    """Append compact causal cross-asset risk and residual features."""
+    """Build F3: F2-selected plus five causal residual/risk-structure features.
+
+    F3 adds residual 20-day momentum, average correlation, first PCA loading,
+    downside volatility, and volume stability.  It is the richest scorer
+    feature stage, hence also the most likely to overfit; its comparison must
+    retain the same temporal split protocol as F0--F2.
+    """
     f2_selected = build_f2_selected_features(
         close,
         high,
@@ -332,6 +455,8 @@ def build_f3_features(
         asset_returns,
         window=structure_window,
     )
+    # Squaring only negative returns measures harmful movement, unlike ordinary
+    # volatility which treats equally large gains and losses symmetrically.
     downside_returns = np.minimum(asset_returns, 0.0)
     downside_volatility = np.sqrt(_rolling_mean(downside_returns**2, 20))
     log_volume = np.log1p(np.maximum(volume, 0.0))
@@ -352,12 +477,21 @@ def build_f3_features(
 
 
 def build_forward_labels(close: np.ndarray, horizon: int = 5) -> tuple[np.ndarray, np.ndarray]:
+    """Create prediction targets, never feature inputs, from future returns.
+
+    ``forward_return[t, i] = close[t+horizon, i] / close[t, i] - 1``.  The
+    rank version says which assets will outperform peers over that same future
+    period.  It is legitimate for these arrays to use the future because they
+    are training labels; the feature arrays must never use them.  Final rows
+    have no observable future outcome and remain NaN.
+    """
     if horizon <= 0:
         raise ValueError("horizon must be positive.")
     if close.ndim != 2:
         raise ValueError(f"Expected [time, asset] close matrix, got {close.shape}.")
 
     forward_return = np.full_like(close, np.nan, dtype=np.float64)
+    # Leave the final horizon rows invalid: their outcome is not observed yet.
     forward_return[:-horizon] = close[horizon:] / close[:-horizon] - 1.0
     forward_rank = cross_sectional_rank(forward_return)
     return forward_return.astype(np.float32), forward_rank
@@ -368,6 +502,13 @@ def build_scorer_dataset(
     stage: str = "f0",
     horizon: int = 5,
 ) -> dict[str, np.ndarray]:
+    """Build one full timeline of scorer features and labels before splitting.
+
+    Splitting happens later so every stage shares identical date alignment and
+    validity rules.  The returned ``valid_rows`` mask removes both feature
+    warm-up dates (for example first 60/252 observations) and terminal dates
+    whose forward labels cannot yet be known.
+    """
     if "timestamp" not in frame.columns:
         raise ValueError("Expected a timestamp column.")
 
@@ -384,6 +525,9 @@ def build_scorer_dataset(
     low = _matrix(data, indices, "low")
     volume = _matrix(data, indices, "volume")
 
+    # Each stage nests the preceding one: F0 (asset OHLCV), F1 (+ benchmark),
+    # F2 (+ macro interactions), F2_selected (fixed compact subset), F3
+    # (+ cross-asset structure).  Required input columns grow accordingly.
     stage_normalized = stage.lower()
     if stage_normalized == "f0":
         features = build_f0_features(close, high, low, volume)
@@ -429,6 +573,9 @@ def build_scorer_dataset(
     else:
         raise ValueError(f"Unsupported scorer feature stage: {stage}")
 
+    # Warm-up and terminal-label rows remain in the master timeline so date
+    # positions stay meaningful; they are excluded only through this shared
+    # mask when each temporal bundle is written.
     forward_return, forward_rank = build_forward_labels(close, horizon=horizon)
     valid_rows = (
         np.isfinite(features).all(axis=(1, 2))
@@ -448,10 +595,12 @@ def build_scorer_dataset(
 
 
 def build_f0_dataset(frame: pd.DataFrame, horizon: int = 5) -> dict[str, np.ndarray]:
+    """Backward-compatible shorthand for the F0 full-timeline dataset."""
     return build_scorer_dataset(frame, stage="f0", horizon=horizon)
 
 
 def _load_tickers(mapping_path: Path, asset_indices: np.ndarray) -> np.ndarray:
+    """Read human-readable tickers in exactly the scorer tensor's asset order."""
     mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
     tickers = [
         mapping["assets"][f"asset_{int(index)}"]["ticker"]
@@ -461,6 +610,7 @@ def _load_tickers(mapping_path: Path, asset_indices: np.ndarray) -> np.ndarray:
 
 
 def _split_mask(timestamps: np.ndarray, split_frame: pd.DataFrame) -> np.ndarray:
+    """Mark master-timeline rows belonging to one externally defined split."""
     split_dates = set(split_frame["timestamp"].astype(str))
     return np.asarray([timestamp in split_dates for timestamp in timestamps], dtype=bool)
 
@@ -470,7 +620,14 @@ def validate_forward_label_boundaries(
     split_frames: dict[str, pd.DataFrame],
     horizon: int,
 ) -> dict[str, dict[str, str | int | None]]:
-    """Ensure forward labels finish before the next temporal split."""
+    """Ensure no forward label crosses into the next temporal split.
+
+    Example: with a five-day label, a train feature date on Friday whose label
+    ends next Thursday must not be retained if validation starts on Tuesday.
+    The four intervening dates may be an explicit embargo gap, but no train
+    label may use a validation outcome.  Returned metadata records this rule
+    for the audit report and ``feature_spec.json``.
+    """
     if horizon <= 0:
         raise ValueError("horizon must be positive.")
     timestamp_to_index = {
@@ -496,6 +653,8 @@ def validate_forward_label_boundaries(
 
         next_split_start = None
         embargo_rows = None
+        # Test the *last* feature date; all earlier dates finish no later.  An
+        # embargo exists when the next split starts more than one row later.
         if split_index + 1 < len(ordered_splits):
             next_name = ordered_splits[split_index + 1]
             next_split_start = str(
@@ -524,12 +683,22 @@ def write_scorer_bundle(
     stage: str = "f0",
     horizon: int = 5,
 ) -> dict:
+    """Write leakage-safe train/validation/test NPZ bundles and an audit report.
+
+    Each ``*.npz`` keeps X, both labels, dates, asset indices, tickers, feature
+    names, and horizon together.  This is intentional provenance: downstream
+    scorer training cannot silently detach a feature matrix from the labels or
+    asset ordering that gave it meaning.
+    """
     master = pd.read_csv(source_dir / "all_data.csv")
     dataset = build_scorer_dataset(master, stage=stage, horizon=horizon)
     tickers = _load_tickers(source_dir / "ticker_mapping.json", dataset["asset_indices"])
     stage_name = stage.upper()
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Split CSVs provide only approved dates.  We do not infer a split from a
+    # percentage of rows, because the project treats its temporal partitions as
+    # an explicit experimental protocol.
     split_frames = {
         split_name: pd.read_csv(
             source_dir / f"{split_name}.csv",
@@ -550,6 +719,8 @@ def write_scorer_bundle(
         if split_timestamps.size == 0:
             raise ValueError(f"No valid scorer rows were available for {split_name}.")
 
+        # Bundle feature, target, asset order, and timestamps together so a
+        # downstream scorer cannot accidentally reorder the cross-section.
         np.savez_compressed(
             out_dir / f"{split_name}.npz",
             X=dataset["features"][mask],
@@ -580,6 +751,9 @@ def write_scorer_bundle(
             "F3 adds causal cross-sectional ranks of residual momentum, "
             "correlation, PCA loading, downside volatility, and volume stability."
         )
+    # ``feature_spec.json`` is a small human/audit-readable companion to binary
+    # NPZ arrays: it documents data ranges, timing policy, and rows lost to
+    # necessary warm-up/forward-label unavailability.
     report = {
         "source_dir": str(source_dir),
         "output_dir": str(out_dir),
@@ -615,10 +789,12 @@ def write_f0_bundle(
     out_dir: Path,
     horizon: int = 5,
 ) -> dict:
+    """Backward-compatible shorthand for writing an F0 scorer bundle."""
     return write_scorer_bundle(source_dir, out_dir, stage="f0", horizon=horizon)
 
 
 def parse_args() -> argparse.Namespace:
+    """Define the command-line interface for reproducible dataset generation."""
     parser = argparse.ArgumentParser(description="Prepare incremental stock-scorer feature data.")
     parser.add_argument(
         "--source-dir",
@@ -640,6 +816,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """Run the selected feature-stage preparation and print its audit report."""
     args = parse_args()
     report = write_scorer_bundle(
         args.source_dir,

@@ -56,6 +56,16 @@ class Variant:
 
 VARIANTS: List[Variant] = [
     Variant(
+        name="mean_pooling",
+        description="Retrained PatchTST control with the existing mean pooling.",
+        overrides={"patch_pooling": "mean"},
+    ),
+    Variant(
+        name="attention_pooling",
+        description="PatchTST learned attention pooling; initialized as exact mean pooling.",
+        overrides={"patch_pooling": "attention"},
+    ),
+    Variant(
         name="relaxed_default",
         description="Current relaxed PPO default used as the tuning reference.",
         overrides={},
@@ -96,6 +106,7 @@ CLI_NAMES = {
     "lambda_turnover": "lambda-turnover",
     "l_max": "l-max",
     "max_iters": "max-iters",
+    "patch_pooling": "patch-pooling",
     "rollout_len": "rollout-len",
     "sigma_max_final": "sigma-max-final",
     "target_kl": "target-kl",
@@ -292,10 +303,17 @@ def _decision_note(summary_df: pd.DataFrame) -> str:
     if summary_df.empty:
         return "No completed variants were available for interpretation."
 
-    if "relaxed_default" not in set(summary_df["variant"]):
-        return "relaxed_default is missing, so the decision rules cannot be applied."
+    control_name = (
+        "relaxed_default"
+        if "relaxed_default" in set(summary_df["variant"])
+        else "mean_pooling"
+        if "mean_pooling" in set(summary_df["variant"])
+        else None
+    )
+    if control_name is None:
+        return "No named control variant is present, so decision rules cannot be applied."
 
-    base = summary_df.loc[summary_df["variant"] == "relaxed_default"].iloc[0]
+    base = summary_df.loc[summary_df["variant"] == control_name].iloc[0]
     best_sharpe = summary_df.sort_values("sharpe", ascending=False).iloc[0]
     best_return = summary_df.sort_values("total_return", ascending=False).iloc[0]
     risk_parity_sharpe = float(base.get("risk_parity_sharpe", 0.0))
@@ -303,13 +321,13 @@ def _decision_note(summary_df: pd.DataFrame) -> str:
     lines = [
         f"- Best Sharpe: {best_sharpe['variant']} ({float(best_sharpe['sharpe']):.4f}).",
         f"- Best return: {best_return['variant']} ({float(best_return['total_return']):.4f}).",
-        f"- relaxed_default Sharpe: {float(base['sharpe']):.4f}; Risk Parity Sharpe: {risk_parity_sharpe:.4f}.",
+        f"- {control_name} Sharpe: {float(base['sharpe']):.4f}; Risk Parity Sharpe: {risk_parity_sharpe:.4f}.",
     ]
 
     if float(best_sharpe["sharpe"]) > float(base["sharpe"]) and float(best_sharpe["total_return"]) >= float(base["total_return"]) - 0.03:
-        lines.append("- Decision hint: consider promoting the best-Sharpe variant to the default PPO tuning.")
+        lines.append("- Decision hint: consider promoting the best-Sharpe variant to the PPO control.")
     elif float(base["sharpe"]) >= float(best_sharpe["sharpe"]) - 1e-12:
-        lines.append("- Decision hint: keep relaxed_default and move attention to representation or benchmark-relative learning.")
+        lines.append(f"- Decision hint: keep {control_name} and reject the tested alternative.")
     else:
         lines.append("- Decision hint: inspect the tradeoff before changing defaults; the Sharpe gain may be paid for by return loss.")
 
@@ -371,9 +389,26 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
     parser.add_argument("--rollout-len", type=int, default=Config.rollout_len)
     parser.add_argument("--batch-envs", type=int, default=Config.batch_envs)
     parser.add_argument("--device", type=str, default=Config.device)
+    parser.add_argument(
+        "--variants",
+        default=None,
+        help="Optional comma-separated subset of named variants.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print commands and write manifest without launching training")
     parser.add_argument("--skip-existing", action="store_true", help="Reuse variant dirs that already contain eval.csv and logs.csv")
     args = parser.parse_args(argv)
+
+    if args.variants is None:
+        selected_variants = VARIANTS
+    else:
+        selected_names = [name.strip() for name in args.variants.split(",") if name.strip()]
+        known = {variant.name: variant for variant in VARIANTS}
+        unknown = sorted(set(selected_names) - set(known))
+        if unknown:
+            raise ValueError(f"Unknown PPO tuning variants: {unknown}")
+        if not selected_names:
+            raise ValueError("At least one PPO tuning variant must be selected.")
+        selected_variants = [known[name] for name in selected_names]
 
     out_dir = args.out_dir or Path("runs") / f"ppo_tuning_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -398,7 +433,7 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
         out_dir / "development_with_context.csv",
         history_rows=Config.win_len,
     )
-    _write_manifest(out_dir, args, VARIANTS, context)
+    _write_manifest(out_dir, args, selected_variants, context)
 
     common_args = {
         "data-path": args.data_path,
@@ -410,19 +445,25 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
         "device": args.device,
     }
 
-    for variant in VARIANTS:
+    for variant in selected_variants:
         _run_variant(variant, out_dir / variant.name, common_args, args.dry_run, args.skip_existing)
 
     if args.dry_run:
         print(f"Dry run complete. Manifest written to {out_dir / 'ppo_tuning_manifest.json'}", flush=True)
         return {"out_dir": str(out_dir), "dry_run": True}
 
-    summaries = [_summarize_variant(variant, out_dir / variant.name) for variant in VARIANTS]
+    summaries = [
+        _summarize_variant(variant, out_dir / variant.name)
+        for variant in selected_variants
+    ]
     summary_df = pd.DataFrame(summaries)
     summary_path = out_dir / "ppo_tuning_summary.csv"
     summary_df.to_csv(summary_path, index=False)
 
-    eval_runs = [(variant.name, pd.read_csv(out_dir / variant.name / "eval.csv")) for variant in VARIANTS]
+    eval_runs = [
+        (variant.name, pd.read_csv(out_dir / variant.name / "eval.csv"))
+        for variant in selected_variants
+    ]
     _plot_wealth(eval_runs, out_dir / "ppo_tuning_wealth.png")
     _plot_turnover_drawdown(eval_runs, out_dir / "ppo_tuning_turnover_drawdown.png")
 

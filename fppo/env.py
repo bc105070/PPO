@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+"""Vectorized, causal portfolio environment used to collect PPO trajectories.
+
+At decision index ``t`` the observation ends at ``t-1``; an action trades at
+prices[t] and realizes returns[t+1].  Keeping those three timestamps explicit
+is the central guardrail against look-ahead bias in training and backtests.
+"""
+
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
@@ -13,6 +20,7 @@ from .reward import compute_reward_terms
 
 @dataclass
 class EnvState:
+    """Batched observation plus the accounting state needed for one transition."""
     mkt_window: torch.Tensor  # [B, L, N, F]
     w_prev: torch.Tensor      # [B, N+1]
     q_prev: torch.Tensor      # [B, N]
@@ -31,6 +39,7 @@ class EnvState:
 
 
 class VectorizedPortfolioEnv:
+    """Run independent sampled market episodes in parallel on one device."""
     def __init__(
         self,
         prices: np.ndarray,
@@ -90,6 +99,7 @@ class VectorizedPortfolioEnv:
         return np.random.randint(self.win_len, self.T - 2)
 
     def reset(self) -> EnvState:
+        """Start every parallel episode all-cash at a valid historical index."""
         self.ptrs = [self._sample_start() for _ in range(self.B)]
         self.step_counts = [0 for _ in range(self.B)]
         self.w_prev = self.base_w.clone()
@@ -105,9 +115,11 @@ class VectorizedPortfolioEnv:
         return self.state
 
     def _gather_state(self, done_tensor: torch.Tensor) -> EnvState:
+        """Materialize causal observations for the current per-environment pointers."""
         win_list, r_list, p_list, adv_list, score_list = [], [], [], [], []
-        #
         for idx in self.ptrs:
+            # ``features[idx-win_len:idx]`` ends at idx-1; labels/returns are
+            # deliberately outside this state and arrive only during settlement.
             win_list.append(self.features[idx - self.win_len: idx])
             # next-period return for action at time idx (hold from idx -> idx+1)
             r_list.append(self.returns[idx + 1])
@@ -140,6 +152,7 @@ class VectorizedPortfolioEnv:
         )
 
     def step(self, w_exec: torch.Tensor) -> Tuple[EnvState, torch.Tensor, Dict[str, torch.Tensor]]:
+        """Execute action at t, settle t→t+1, and advance or reset each episode."""
         state = self.state
         # Read the current batched environment state assembled at time t.
         # Action w_exec is executed at prices[t] and then held over (t -> t+1), receiving returns[t+1].

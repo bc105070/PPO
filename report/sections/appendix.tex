@@ -29,3 +29,10 @@ The main body emphasizes end-point metrics and wealth curves, but the FPPO codeb
   \caption{Supplementary selection information coefficient for the trainable-hybrid corrected 2025 holdout evaluation. This plot is included as diagnostic context only; the main body does not rely on it as a headline claim.}
   \label{fig:appendix-selection-ic}
 \end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/scorer_entropy_training_comparison.png}
+  \caption{Policy entropy over all PPO training iterations for the matched corrected 2024 scorer-integration comparison. Panel (a) gives the absolute joint Gaussian action-distribution entropy. Panel (b) gives each scorer variant's difference from the PPO-only control, making small scorer-related changes visible. The control uses PPO without a scorer; the other runs add a Ridge scorer, a frozen 75\% Ridge--25\% Portfolio-TCN blend, or a trainable hybrid residual. Entropy is recorded during training, not computed from realized portfolio weights.}
+  \label{fig:appendix-scorer-entropy}
+\end{figure}

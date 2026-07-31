@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+"""Train and evaluate temporal-split supervised cross-sectional stock scorers."""
+
 import argparse
 import json
 import os
@@ -19,6 +21,7 @@ from .prepare_scorer_data import cross_sectional_rank
 
 @dataclass(frozen=True)
 class ScorerConfig:
+    """Hyperparameters shared by ridge and MLP scorer training/evaluation."""
     seed: int = 42
     ridge_alpha: float = 10.0
     hidden_1: int = 32
@@ -34,6 +37,7 @@ class ScorerConfig:
 
 
 class SupervisedStockScorer(nn.Module):
+    """Compact per-asset MLP that maps engineered features to one score."""
     def __init__(self, feature_dim: int, hidden_1: int = 32, hidden_2: int = 16):
         super().__init__()
         self.network = nn.Sequential(
@@ -49,6 +53,7 @@ class SupervisedStockScorer(nn.Module):
 
 
 def set_seed(seed: int) -> None:
+    """Seed all stochastic training sources used by this module."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -94,6 +99,7 @@ def evaluate_scores(
     topk: int = 5,
     one_way_cost_bps: float = 10.0,
 ) -> tuple[dict[str, float], pd.DataFrame]:
+    """Measure IC and an execution-cost-adjusted top-minus-bottom proxy spread."""
     if scores.shape != forward_returns.shape:
         raise ValueError("scores and forward_returns must have identical [date, asset] shapes.")
     if scores.ndim != 2 or len(timestamps) != scores.shape[0]:
@@ -106,6 +112,7 @@ def evaluate_scores(
     pearson_ic = _row_correlation(scores.astype(np.float64), forward_returns.astype(np.float64))
     rank_ic = _row_correlation(score_rank, return_rank)
 
+    # Rebalance only once per label horizon, avoiding overlapping-return accounting.
     rebalance_indices = np.arange(0, scores.shape[0], max(1, int(horizon)))
     rebalance_scores = scores[rebalance_indices]
     rebalance_returns = forward_returns[rebalance_indices]
@@ -167,6 +174,7 @@ def train_ridge(
     alpha: float,
     target_key: str = "y_return",
 ) -> tuple[Ridge, np.ndarray]:
+    """Fit the deterministic linear benchmark on train rows only."""
     train_x, train_y = _flatten(train, target_key=target_key)
     model = Ridge(alpha=float(alpha), fit_intercept=True)
     model.fit(train_x, train_y)
@@ -182,9 +190,12 @@ def train_mlp(
     cfg: ScorerConfig,
     target_key: str = "y_return",
 ) -> tuple[SupervisedStockScorer, np.ndarray, list[dict[str, float]], float]:
+    """Fit the MLP on the train split and select it using held-out validation."""
     set_seed(cfg.seed)
     device = torch.device(cfg.device)
     train_x, train_y = _flatten(train, target_key=target_key)
+    # Normalize targets for stable MLP gradients, then restore the score scale
+    # before cross-sectional validation/evaluation.
     target_scale = float(np.std(train_y))
     if target_scale <= 1e-8:
         target_scale = 1.0
@@ -248,6 +259,8 @@ def train_mlp(
                 model(validation_x).cpu().numpy().reshape(validation[target_key].shape)
                 * target_scale
             )
+        # Early stopping selects the model by validation RankIC, the intended
+        # cross-sectional ordering objective rather than raw regression loss.
         validation_rank = cross_sectional_rank(validation_scores)
         target_rank = validation["y_rank"]
         rank_ic = float(np.nanmean(_row_correlation(validation_rank, target_rank)))
@@ -322,6 +335,7 @@ def run_scorer_training(
     ridge_only: bool = False,
     target: str = "return",
 ) -> dict:
+    """Train benchmark/scorer models and persist validation metrics and outputs."""
     train = load_scorer_split(data_dir / "train.npz")
     validation = load_scorer_split(data_dir / "valid.npz")
     horizon = int(np.asarray(train["horizon"]).item())

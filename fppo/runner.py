@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+"""Training, deterministic sequential backtesting, and command-line orchestration.
+
+Training samples randomized historical episodes; backtesting instead walks the
+complete evaluation timeline in chronological order. Both share exactly the
+same feature, execution, and reward implementations.
+"""
+
 import argparse
 import json
 from pathlib import Path
@@ -14,16 +21,29 @@ from .baselines import run_baseline_suite
 from .config import Config, validate_config
 from .data import build_feature_tensor, load_aligned_selection_scores, load_market_data
 from .env import VectorizedPortfolioEnv
-from .models import ActorCritic, AssetScorer, PatchTST
+from .models import ActorCritic, AssetScorer, MarketAuxHeads, PatchTST
 from .portfolio import apply_selection_bias_to_action, execute_weights_with_costs, knobs_to_weights, portfolio_weights_from_shares
-from .ppo import build_h_from_xz, build_xz, collect_rollout, compute_selection_diagnostics, ppo_update
+from .ppo import (
+    MARKET_STATE_STAT_NAMES,
+    MARKET_STATE_STATS_DIM,
+    build_h_from_xz,
+    build_market_state_summary,
+    build_xz,
+    collect_rollout,
+    compute_selection_diagnostics,
+    fit_market_aux_target_stats,
+    fit_market_state_stats,
+    normalize_market_state_summary,
+    ppo_update,
+)
 from .provenance import experiment_manifest, write_manifest
 from .reporting import compute_eval_metrics, make_report
 from .reward import compute_reward_terms
-from .utils import set_seed
+from .utils import gaussian_entropy, set_seed
 
 
 def linear_anneal(start: float, end: float, step: int, total_steps: int) -> float:
+    """Interpolate a scheduled coefficient while clamping to its valid range."""
     if total_steps <= 0:
         return end
     frac = min(max(step / float(total_steps), 0.0), 1.0)
@@ -31,10 +51,13 @@ def linear_anneal(start: float, end: float, step: int, total_steps: int) -> floa
 
 
 def train(cfg: Config) -> None:
+    """Fit PatchTST/PPO on causal training data and save auditable artifacts."""
     validate_config(cfg, for_training=True)
     device = torch.device(cfg.device)
     set_seed(cfg.seed)
 
+    # Scorer outputs are aligned with an explicit lag before the environment
+    # can expose them to the policy at a decision timestamp.
     prices, returns, volumes = load_market_data(cfg.data_path)
     features = build_feature_tensor(prices, returns, cfg)
     n_assets = prices.shape[1]
@@ -57,11 +80,44 @@ def train(cfg: Config) -> None:
         device,
         selection_scores=selection_scores,
     )
-    patchtst = PatchTST(D_MODEL=cfg.d_model, PATCH_LEN=cfg.patch_len, N_HEADS=cfg.n_heads, N_LAYERS=cfg.n_layers).to(device)
+    patchtst = PatchTST(
+        D_MODEL=cfg.d_model,
+        PATCH_LEN=cfg.patch_len,
+        N_HEADS=cfg.n_heads,
+        N_LAYERS=cfg.n_layers,
+        pooling=cfg.patch_pooling,
+        market_window_norm=cfg.market_window_norm,
+    ).to(device)
     asset_scorer = AssetScorer().to(device)
+    market_aux_heads = (
+        MarketAuxHeads(cfg.d_model).to(device)
+        if cfg.market_aux_enabled
+        else None
+    )
+    # Fit normalizers only on training arrays; checkpoints reuse them unchanged
+    # in evaluation so test-period distributional information cannot leak in.
+    market_aux_stats = None
+    if cfg.market_aux_enabled:
+        with torch.no_grad():
+            market_aux_stats = fit_market_aux_target_stats(
+                torch.tensor(returns, device=device),
+                cfg.market_aux_return_horizon,
+                cfg.market_aux_vol_horizon,
+                cfg.market_aux_corr_horizon,
+            )
+    market_state_stats = None
+    if cfg.market_state_stats_enabled:
+        with torch.no_grad():
+            market_state_stats = fit_market_state_stats(
+                torch.as_tensor(features, device=device),
+                cfg.win_len,
+                cfg.market_state_recent_window,
+            )
 
     internal_dim = 3 * n_assets + 5
-    H = cfg.d_model + internal_dim
+    H = cfg.d_model + internal_dim + (
+        MARKET_STATE_STATS_DIM if cfg.market_state_stats_enabled else 0
+    )
     D = 2 * n_assets + 2
     policy = ActorCritic(H=H, D=D, cfg=cfg).to(device)
 
@@ -81,13 +137,19 @@ def train(cfg: Config) -> None:
     with torch.no_grad():
         x0, z0 = build_xz(env.state)
         _ = patchtst(x0)
+        _ = build_h_from_xz(x0, z0, patchtst, cfg, market_state_stats)
         _ = asset_scorer(x0, z0)
         if cfg.selection_score_mode == "hybrid":
             output_layer = asset_scorer.mlp[-1]
             output_layer.weight.zero_()
             output_layer.bias.zero_()
+        if cfg.selection_score_mode in {"none", "external"}:
+            for parameter in asset_scorer.parameters():
+                parameter.requires_grad_(False)
 
     optimizer_parameters = list(policy.parameters()) + list(patchtst.parameters())
+    if market_aux_heads is not None:
+        optimizer_parameters += list(market_aux_heads.parameters())
     if cfg.selection_score_mode in {"learned", "hybrid"}:
         optimizer_parameters += list(asset_scorer.parameters())
     opt = torch.optim.Adam(optimizer_parameters, lr=cfg.lr)
@@ -101,7 +163,17 @@ def train(cfg: Config) -> None:
         cfg.ent_coef = linear_anneal(ent_coef_start, cfg.ent_coef_final, iter_k, cfg.anneal_iters)
         cfg.sigma_max = linear_anneal(sigma_max_start, cfg.sigma_max_final, iter_k, cfg.anneal_iters)
         track_w = cfg.log_weights_every > 0 and (iter_k % cfg.log_weights_every == 0)
-        buf, w_log = collect_rollout(env, policy, patchtst, asset_scorer, cfg, lam_short=lam_short, track_weights=track_w)
+        buf, w_log = collect_rollout(
+            env,
+            policy,
+            patchtst,
+            asset_scorer,
+            cfg,
+            lam_short=lam_short,
+            track_weights=track_w,
+            market_aux_stats=market_aux_stats,
+            market_state_stats=market_state_stats,
+        )
         # Optional dual ascent for legacy short-target experiments.
         # By default short_target_frac=0, so shorting remains a capability rather than a forced target.
         g_mean = (buf.mean("S_target") - buf.mean("S_real")).item()
@@ -176,8 +248,31 @@ def train(cfg: Config) -> None:
             "short_lambda": lam_short,
             "short_g_mean": g_mean,
         }
+        if cfg.market_state_stats_enabled:
+            assert market_state_stats is not None
+            raw_summary_mean = buf.stacked("market_state_summary").mean(dim=(0, 1))
+            normalized_summary_mean = normalize_market_state_summary(
+                raw_summary_mean,
+                market_state_stats,
+            )
+            for name, raw_value, normalized_value in zip(
+                MARKET_STATE_STAT_NAMES,
+                raw_summary_mean.detach().cpu().tolist(),
+                normalized_summary_mean.detach().cpu().tolist(),
+            ):
+                log[f"market_state_{name}_mean"] = raw_value
+                log[f"market_state_{name}_z_mean"] = normalized_value
 
-        losses = ppo_update(policy, patchtst, asset_scorer, opt, buf, cfg)
+        losses = ppo_update(
+            policy,
+            patchtst,
+            asset_scorer,
+            opt,
+            buf,
+            cfg,
+            market_aux_heads=market_aux_heads,
+            market_state_stats=market_state_stats,
+        )
         log.update(losses)
 
         logs.append(log)
@@ -204,6 +299,27 @@ def train(cfg: Config) -> None:
         "policy": policy.state_dict(),
         "patchtst": patchtst.state_dict(),
         "asset_scorer": asset_scorer.state_dict(),
+        "market_aux_heads": (
+            market_aux_heads.state_dict()
+            if market_aux_heads is not None
+            else None
+        ),
+        "market_aux_target_stats": (
+            {
+                "mean": market_aux_stats[0].detach().cpu(),
+                "std": market_aux_stats[1].detach().cpu(),
+            }
+            if market_aux_stats is not None
+            else None
+        ),
+        "market_state_stats": (
+            {
+                "mean": market_state_stats[0].detach().cpu(),
+                "std": market_state_stats[1].detach().cpu(),
+            }
+            if market_state_stats is not None
+            else None
+        ),
         "cfg": saved_cfg,
         "lam_short_final": lam_short,
     }
@@ -231,9 +347,15 @@ def train(cfg: Config) -> None:
 
 @torch.no_grad()
 def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
+    """Replay a checkpoint sequentially with deterministic mean actions.
+
+    The state at t ends at t-1, execution occurs at t, and returns[t+1] settle
+    wealth. This is deliberately separate from random training episodes.
+    """
     device = torch.device(cfg.device)
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
-    # load checkpoint (defaults to run_dir/checkpoint.pt)
+    # Reconstruct the trained model contract from checkpoint values rather than
+    # evaluating with CLI defaults that could alter the learned state space.
     ckpt_file = ckpt_path or (cfg.run_dir / "checkpoint.pt")
     ckpt = torch.load(ckpt_file, map_location=device, weights_only=False)
     saved_cfg = ckpt.get("cfg", cfg.__dict__)
@@ -247,6 +369,15 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
         "feat_rsi_window",
     ):
         setattr(cfg, feature_name, saved_cfg.get(feature_name, getattr(cfg, feature_name)))
+    cfg.market_window_norm = saved_cfg.get(
+        "market_window_norm", cfg.market_window_norm
+    )
+    cfg.market_state_stats_enabled = saved_cfg.get(
+        "market_state_stats_enabled", cfg.market_state_stats_enabled
+    )
+    cfg.market_state_recent_window = saved_cfg.get(
+        "market_state_recent_window", cfg.market_state_recent_window
+    )
 
     eval_data_path = cfg.test_data_path or cfg.data_path
     prices, returns, volumes = load_market_data(eval_data_path)
@@ -258,6 +389,7 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
     patch_len = saved_cfg.get("patch_len", cfg.patch_len)
     n_heads = saved_cfg.get("n_heads", cfg.n_heads)
     n_layers = saved_cfg.get("n_layers", cfg.n_layers)
+    cfg.patch_pooling = saved_cfg.get("patch_pooling", cfg.patch_pooling)
     l_max = saved_cfg.get("l_max", cfg.l_max)
     cfg.l_max = l_max
     win_len = saved_cfg.get("win_len", cfg.win_len)
@@ -321,7 +453,14 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
         lag=cfg.selection_score_lag,
     )
 
-    patchtst = PatchTST(D_MODEL=d_model, PATCH_LEN=patch_len, N_HEADS=n_heads, N_LAYERS=n_layers).to(device)
+    patchtst = PatchTST(
+        D_MODEL=d_model,
+        PATCH_LEN=patch_len,
+        N_HEADS=n_heads,
+        N_LAYERS=n_layers,
+        pooling=cfg.patch_pooling,
+        market_window_norm=cfg.market_window_norm,
+    ).to(device)
     asset_scorer = AssetScorer().to(device)
     with torch.no_grad():
         dummy_x = torch.tensor(features[:win_len], device=device).unsqueeze(0).reshape(1, win_len, -1)
@@ -343,8 +482,22 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
     if "asset_scorer" in ckpt:
         asset_scorer.load_state_dict(ckpt["asset_scorer"])
 
+    market_state_stats = None
+    if cfg.market_state_stats_enabled:
+        saved_market_state_stats = ckpt.get("market_state_stats")
+        if saved_market_state_stats is None:
+            raise ValueError(
+                "This M2.1 checkpoint is missing training-fitted market-state statistics."
+            )
+        market_state_stats = (
+            torch.as_tensor(saved_market_state_stats["mean"], device=device),
+            torch.as_tensor(saved_market_state_stats["std"], device=device),
+        )
+
     internal_dim = 3 * n_assets + 5
-    H = d_model + internal_dim
+    H = d_model + internal_dim + (
+        MARKET_STATE_STATS_DIM if cfg.market_state_stats_enabled else 0
+    )
     D = 2 * n_assets + 2
     policy = ActorCritic(H=H, D=D, cfg=cfg).to(device)
     policy.load_state_dict(ckpt["policy"])
@@ -371,6 +524,7 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
     selection_score_list = []
     timestamps = pd.read_csv(eval_data_path)["timestamp"]
 
+    # Full chronological replay: no resampling and no action stochasticity.
     for t in range(win_len, T - 1):
         price_t = torch.tensor(prices[t], device=device).unsqueeze(0)
         w_prev = portfolio_weights_from_shares(q_prev, price_t, W_prev)
@@ -387,7 +541,19 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
         state_dummy.cost_post_prev = cost_post_prev
 
         x, z = build_xz(state_dummy)
-        h = build_h_from_xz(x, z, patchtst)
+        raw_market_state_summary = (
+            build_market_state_summary(x, z, cfg.market_state_recent_window)
+            if cfg.market_state_stats_enabled
+            else None
+        )
+        h = build_h_from_xz(
+            x,
+            z,
+            patchtst,
+            cfg,
+            market_state_stats,
+            raw_market_state_summary,
+        )
         if cfg.selection_score_mode == "learned":
             selection_scores = asset_scorer(x, z)
         elif cfg.selection_score_mode == "hybrid":
@@ -410,6 +576,10 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
             )
 
         mu_a, sigma_a, v = policy(h)
+        # Record the policy distribution's uncertainty at this market date.
+        # Evaluation still executes the deterministic mean action below.
+        policy_entropy = gaussian_entropy(sigma_a).sum(-1, keepdim=True)
+        sigma_stat = sigma_a.mean(dim=-1, keepdim=True)
         a = apply_selection_bias_to_action(
             mu_a,
             selection_scores=selection_scores,
@@ -524,7 +694,7 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
         W_prev = W_next
         weight_list.append(w_exec.squeeze(0).cpu().numpy())
         selection_score_list.append(selection_scores.squeeze(0).cpu().numpy())
-        logs.append({
+        eval_log = {
             "decision_timestamp": timestamps.iloc[t],
             "timestamp": timestamps.iloc[t + 1],
             "wealth": W_prev.item(),
@@ -574,7 +744,23 @@ def run_backtest(cfg: Config, ckpt_path: Path | None = None) -> None:
             "executed_long_exposure": executed_long_exposure.item(),
             "executed_short_exposure": executed_short_exposure.item(),
             "executed_net_exposure": executed_risk.sum().item(),
-        })
+            "policy_entropy": policy_entropy.item(),
+            "sigma_stat": sigma_stat.item(),
+        }
+        if raw_market_state_summary is not None:
+            assert market_state_stats is not None
+            normalized_summary = normalize_market_state_summary(
+                raw_market_state_summary,
+                market_state_stats,
+            )
+            for name, raw_value, normalized_value in zip(
+                MARKET_STATE_STAT_NAMES,
+                raw_market_state_summary.squeeze(0).detach().cpu().tolist(),
+                normalized_summary.squeeze(0).detach().cpu().tolist(),
+            ):
+                eval_log[f"market_state_{name}"] = raw_value
+                eval_log[f"market_state_{name}_z"] = normalized_value
+        logs.append(eval_log)
 
         if bool(terms.bankrupt.item()):
             break
@@ -649,6 +835,66 @@ def parse_args(argv: List[str] | None = None) -> Tuple[Config, bool, Path | None
     parser.add_argument("--sigma-max", type=float, default=Config.sigma_max)
     parser.add_argument("--sigma-max-final", type=float, default=Config.sigma_max_final)
     parser.add_argument("--anneal-iters", type=int, default=Config.anneal_iters)
+    parser.add_argument(
+        "--patch-pooling",
+        choices=["mean", "attention"],
+        default=Config.patch_pooling,
+        help="PatchTST aggregation over temporal patches.",
+    )
+    parser.add_argument(
+        "--market-window-norm",
+        choices=["none", "per_window"],
+        default=Config.market_window_norm,
+        help="Optional normalization using only each historical market window.",
+    )
+    parser.add_argument(
+        "--market-state-stats-enabled",
+        action="store_true",
+        default=Config.market_state_stats_enabled,
+        help="Append training-normalized raw market-regime summaries to the PPO state.",
+    )
+    parser.add_argument(
+        "--market-state-recent-window",
+        type=int,
+        default=Config.market_state_recent_window,
+        help="Historical return window used for M2.1 trend and volatility summaries.",
+    )
+    parser.add_argument(
+        "--market-aux-enabled",
+        action="store_true",
+        default=Config.market_aux_enabled,
+        help="Enable training-only market-state auxiliary losses.",
+    )
+    parser.add_argument(
+        "--market-aux-return-horizon",
+        type=int,
+        default=Config.market_aux_return_horizon,
+    )
+    parser.add_argument(
+        "--market-aux-vol-horizon",
+        type=int,
+        default=Config.market_aux_vol_horizon,
+    )
+    parser.add_argument(
+        "--market-aux-corr-horizon",
+        type=int,
+        default=Config.market_aux_corr_horizon,
+    )
+    parser.add_argument(
+        "--market-aux-return-coef",
+        type=float,
+        default=Config.market_aux_return_coef,
+    )
+    parser.add_argument(
+        "--market-aux-vol-coef",
+        type=float,
+        default=Config.market_aux_vol_coef,
+    )
+    parser.add_argument(
+        "--market-aux-corr-coef",
+        type=float,
+        default=Config.market_aux_corr_coef,
+    )
     # portfolio mapping / short controls
     parser.add_argument("--l-max", type=float, default=Config.l_max)
     parser.add_argument("--cash-tau", type=float, default=Config.cash_tau)
@@ -754,6 +1000,17 @@ def parse_args(argv: List[str] | None = None) -> Tuple[Config, bool, Path | None
         ent_coef_final=args.ent_coef_final,
         sigma_max_final=args.sigma_max_final,
         anneal_iters=args.anneal_iters,
+        patch_pooling=args.patch_pooling,
+        market_window_norm=args.market_window_norm,
+        market_state_stats_enabled=args.market_state_stats_enabled,
+        market_state_recent_window=args.market_state_recent_window,
+        market_aux_enabled=args.market_aux_enabled,
+        market_aux_return_horizon=args.market_aux_return_horizon,
+        market_aux_vol_horizon=args.market_aux_vol_horizon,
+        market_aux_corr_horizon=args.market_aux_corr_horizon,
+        market_aux_return_coef=args.market_aux_return_coef,
+        market_aux_vol_coef=args.market_aux_vol_coef,
+        market_aux_corr_coef=args.market_aux_corr_coef,
     )
     validate_config(cfg, for_training=not args.backtest)
     return cfg, args.backtest, args.checkpoint

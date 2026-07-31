@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+"""Create reproducibility manifests and content hashes for every experiment."""
+
 import hashlib
 import json
 import platform
@@ -44,6 +46,7 @@ CORE_SOURCE_FILES = (
 
 
 def sha256_file(path: Path) -> str:
+    """Hash a file in chunks so large datasets/checkpoints stay memory-safe."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -62,6 +65,7 @@ def _json_value(value: Any) -> Any:
 
 
 def source_fingerprint(project_root: Path) -> dict[str, str]:
+    """Fingerprint the source files that define an experiment's behavior."""
     return {
         name: sha256_file(project_root / name)
         for name in CORE_SOURCE_FILES
@@ -78,6 +82,7 @@ def experiment_manifest(
     evaluation_data_path: Path | None = None,
     result_path: Path | None = None,
 ) -> dict[str, Any]:
+    """Record configuration, timing rules, asset order, and immutable file hashes."""
     project_root = Path(__file__).resolve().parent
     asset_indices = market_asset_indices(market_data_path)
     ticker_mapping_path = market_data_path.parent / "ticker_mapping.json"
@@ -89,6 +94,8 @@ def experiment_manifest(
             assets.get(f"asset_{int(index)}", {}).get("ticker")
             for index in asset_indices
         ]
+    # Record the information-set contract beside hashes: reproducibility covers
+    # both exact bytes and the intended decision/execution chronology.
     manifest: dict[str, Any] = {
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "phase": phase,
@@ -157,5 +164,6 @@ def experiment_manifest(
 
 
 def write_manifest(path: Path, manifest: dict[str, Any]) -> None:
+    """Persist a human-readable JSON evidence record."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

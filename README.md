@@ -13,8 +13,8 @@ financial RL experiments.
   plan, and report-ready result notes.
 - `papers/PAPER_EVIDENCE_MAP.md`: paper storage guide and claim-to-paper
   evidence mapping for seminar writing.
-- `FEATURE_ITERATION_ROADMAP.md`: operational F0-F4 stock-scorer feature
-  iteration plan and experiment log.
+- `FEATURE_ITERATION_ROADMAP.md`: canonical F0--F4 scorer and M0--M4 PPO
+  market-encoder iteration plan and experiment log.
 
 Older process notes were merged into these two documents to keep the workspace
 small and easier to navigate.
@@ -26,6 +26,7 @@ small and easier to navigate.
 - `env.py`: vectorized portfolio environment and reward/transition logic.
 - `reward.py`: single-source wealth transition and reward decomposition.
 - `uncertainty_analysis.py`: paired circular-block bootstrap for backtest comparisons.
+- `walk_forward_evaluation.py`: leakage-safe expanding-window evaluation with PPO multi-seed summaries.
 - `portfolio.py`: action-to-weight mapping and transaction-cost math.
 - `ppo.py`: rollout buffer, GAE, rollout collection, and PPO update.
 - `models.py`: PatchTST encoder and actor-critic networks.
@@ -60,6 +61,10 @@ The output includes `all_data.csv`, `train.csv`, `valid.csv`, `test.csv`,
 contain warm-up overlap, so validation/test metrics cannot accidentally include
 training-period dates. Sequence builders should obtain pre-boundary context
 from `all_data.csv` and score only dates within the recorded split boundaries.
+
+The complete mapping from these files to scorer training, PPO training,
+development evaluation, and the corrected 2025 replay is documented in
+[`DATA_SPLIT_AND_EVALUATION.md`](DATA_SPLIT_AND_EVALUATION.md).
 
 The universe is a fixed list of current large-cap stocks rather than historical
 point-in-time index constituents. The generated report records this
@@ -256,38 +261,11 @@ python run_fppo.py \
 
 ## Cost Ablation
 
-The current report-ready cost ablation compares the same checkpoint under normal
-transaction costs and zero transaction costs:
-
-```bash
-python run_fppo.py \
-  --data-path /Users/luozijian/Desktop/PPO/train.csv \
-  --run-dir runs/fppo_train_20260615_224859_cost_1_backtest \
-  --backtest \
-  --checkpoint runs/fppo_train_20260615_224859/checkpoint.pt \
-  --device cpu \
-  --cost-scale 1
-
-python run_fppo.py \
-  --data-path /Users/luozijian/Desktop/PPO/train.csv \
-  --run-dir runs/fppo_train_20260615_224859_cost_0_backtest \
-  --backtest \
-  --checkpoint runs/fppo_train_20260615_224859/checkpoint.pt \
-  --device cpu \
-  --cost-scale 0
-
-python run_ablation.py \
-  --with-cost-dir runs/fppo_train_20260615_224859_cost_1_backtest \
-  --no-cost-dir runs/fppo_train_20260615_224859_cost_0_backtest \
-  --out-dir runs/fppo_train_20260615_224859/ablation_plots
-```
-
-Main artifacts:
-
-- `runs/fppo_train_20260615_224859/ablation_plots/cost_ablation_panel.png`
-- `runs/fppo_train_20260615_224859/ablation_plots/wealth_cost_ablation.png`
-- `runs/fppo_train_20260615_224859/ablation_plots/metrics_cost_ablation.png`
-- `runs/fppo_train_20260615_224859/ablation_plots/cost_ablation_summary.csv`
+The earlier cost-ablation example used an invalid in-sample protocol and is
+archived. The authoritative corrected outputs are
+`runs/cost_ablation_p1_fixed/`; their evidence boundary and reproducible
+commands are recorded in `SEMINAR_RESEARCH_DIRECTIONS.md` and
+`runs/P1_RESULT_VALIDITY.md`.
 
 ## Current Validation Focus
 
@@ -295,6 +273,11 @@ The project currently keeps the experiment package intentionally compact:
 
 - PPO diagnostics: `approx_kl`, `clip_fraction`, `policy_entropy`,
   `value_explained_var`, `kl_early_stop_count`.
+- Market-time exploration diagnostics: backtest `eval.csv` records
+  `policy_entropy` and `sigma_stat` for every decision date, and validation
+  writes `policy_entropy.png` and `sigma_stat.png`. These measure the
+  uncertainty of the policy distribution at each date; the backtest still
+  executes the deterministic mean action.
 - Sanity tests: zero-return market and single-rising-asset market.
 - Simulator realism: `--adv-participation-limit` caps each asset's one-step
   trade size as a fraction of current volume. The default is `0.05`; use `0` to
@@ -317,6 +300,12 @@ The project currently keeps the experiment package intentionally compact:
 - Asset-selection diagnostics: training and backtest logs now include
   `selection_ic`, `topk_hit_rate`, `active_assets`, and
   `long_score_dispersion`, plus dedicated validation plots.
+- Market-state encoder experiments: use `--market-window-norm per_window` for
+  leakage-safe historical-window normalization and
+  `--market-aux-enabled` for training-only five-day market-return,
+  ten-day volatility, and correlation auxiliary losses. These targets never
+  enter the policy state, and the recommended M3 experiment uses
+  `--selection-score-mode external` with the frozen `ridge75_tcn25` score.
 - Exploration schedule: `sigma_max` and `ent_coef` are linearly annealed
   toward `--sigma-max-final` and `--ent-coef-final` over `--anneal-iters`.
   The default schedule now starts with higher exploration (`sigma_max=1.0`)
@@ -377,6 +366,102 @@ hybrid`. In this mode a trainable residual scorer is added to a frozen base
 score and optimized jointly with PPO using policy/value loss, a cross-sectional
 rank loss, and an anchor penalty.
 
+## TimesFM Experimental Scorer
+
+TimesFM is integrated as an isolated scorer experiment. It does not change the
+default Ridge/TCN scorer bundle and writes to a separate file by default:
+`data/timesfm_selection_scores.npz`.
+
+Install the optional dependencies in a separate environment, then run a tiny
+smoke test first:
+
+```bash
+python run_timesfm_scorer.py \
+  --source-dir data/market_2015_2025 \
+  --out-path data/timesfm_selection_scores_smoke.npz \
+  --context-len 32 \
+  --max-dates 2 \
+  --asset-limit 3 \
+  --batch-size 2 \
+  --dry-run
+```
+
+Run a real TimesFM sample after installing `transformers`, `huggingface_hub`,
+`accelerate`, `safetensors`, and `pandas`:
+
+```bash
+python run_timesfm_scorer.py \
+  --source-dir data/market_2015_2025 \
+  --out-path data/timesfm_selection_scores_model_smoke.npz \
+  --context-len 32 \
+  --max-dates 1 \
+  --asset-limit 3 \
+  --batch-size 3 \
+  --device cpu
+```
+
+The generated bundle contains forecast, uncertainty, hidden-projection, and
+composite score keys. Feed it to PPO only as an explicit external scorer:
+
+```bash
+python run_fppo.py \
+  --data-path data/market_2015_2025/train.csv \
+  --test-data-path data/market_2015_2025/valid.csv \
+  --selection-score-mode external \
+  --selection-score-path data/timesfm_selection_scores.npz \
+  --selection-score-key timesfm_composite \
+  --run-dir runs/timesfm_external_scorer
+```
+
+Scores at date `t` use only close values through date `t`; keep
+`--selection-score-lag 1` so they are first tradable at `t+1`.
+
+## RSR-Lite Relational Scorer
+
+RSR-lite is an isolated relation-aware stock-ranking experiment inspired by
+Feng et al. (2019), *Temporal Relational Ranking for Stock Prediction*. It
+adds a dynamic rolling-correlation graph on top of the existing temporal scorer
+pipeline:
+
+```text
+shared TCN temporal encoder
+  -> rolling-correlation relation graph
+  -> neighbor embedding aggregation
+  -> ranking head
+  -> cross-sectional score
+```
+
+Run the validation experiment and export a PPO-readable score bundle:
+
+```bash
+python run_relational_scorer.py \
+  --source-dir data/market_2015_2025 \
+  --f3-data-dir data/scorer_f3 \
+  --out-dir runs/scorer_relational_ablation \
+  --export-score-path data/ppo_selection_scores_rsr_lite.npz
+```
+
+The validation report compares `rsr_lite` against `ridge_f3` and writes
+`relational_scorer_summary.csv`, monthly RankIC files, training history, and
+diagnostic plots under the output directory. If validation RankIC and
+after-cost top-bottom spread justify PPO integration, use it explicitly:
+
+```bash
+python run_fppo.py \
+  --data-path data/market_2015_2025/train.csv \
+  --test-data-path data/market_2015_2025/valid.csv \
+  --selection-score-mode external \
+  --selection-score-path data/ppo_selection_scores_rsr_lite.npz \
+  --selection-score-key rsr_lite \
+  --selection-score-lag 1 \
+  --selection-bias-scale 0.5 \
+  --run-dir runs/rsr_lite_external_scorer
+```
+
+Scores at date `t` use F3 features, temporal windows, and rolling-correlation
+relations ending at date `t`. Keep `--selection-score-lag 1` for the same
+execution-timing discipline used by the other scorer bundles.
+
 The P0 audit found that the earlier scorer integration used scores constructed
 from execution-day close information. P1 retains the one-day lag and also
 unifies reward accounting, rejects KL-violating PPO updates before the
@@ -406,6 +491,19 @@ This freezes and hashes the four PPO checkpoints plus scorer bundle, adds the
 last 32 pre-test trading days as feature context, evaluates only the 2025
 period, and writes the final table and baseline comparison figures to
 `runs/final_2025_p1_fixed`.
+
+For an expanding-window robustness evaluation across 2021--2025 and PPO seeds
+42/43/44, run:
+
+```bash
+python run_walk_forward_evaluation.py --skip-existing
+```
+
+The runner trains each fold's scorer before its test year, applies a five-day
+supervised-label embargo at the scorer validation boundary, and compares the
+Hybrid PPO with Equal Weight using paired circular block bootstrap intervals.
+It writes seed-level and fold-level summaries under
+`runs/walk_forward_hybrid_p1/`.
 
 The corrected 2025 run is not described as a pristine sealed test because an
 earlier invalid 2025 artifact had already been inspected. The

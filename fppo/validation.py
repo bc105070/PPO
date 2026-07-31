@@ -50,6 +50,8 @@ GENERATED_PLOT_NAMES = {
     "selection_ic.png",
     "selection_topk_hit_rate.png",
     "selection_score_dispersion.png",
+    "policy_entropy.png",
+    "sigma_stat.png",
     "turnover.png",
     "wealth.png",
 }
@@ -260,6 +262,8 @@ def _ingest_run_series(
     series_topk_hit_rate: Dict[str, Tuple[np.ndarray, np.ndarray]],
     series_active_assets: Dict[str, Tuple[np.ndarray, np.ndarray]],
     series_score_dispersion: Dict[str, Tuple[np.ndarray, np.ndarray]],
+    series_policy_entropy: Dict[str, Tuple[np.ndarray, np.ndarray]],
+    series_sigma_stat: Dict[str, Tuple[np.ndarray, np.ndarray]],
 ) -> None:
     if "wealth" in df.columns:
         wealth = df["wealth"].astype(float).to_numpy()
@@ -305,6 +309,12 @@ def _ingest_run_series(
     if "long_score_dispersion" in df.columns:
         dx, dy = _align_xy(x, df["long_score_dispersion"].astype(float).to_numpy())
         series_score_dispersion[label] = (dx, dy)
+    if "policy_entropy" in df.columns:
+        px, py = _align_xy(x, df["policy_entropy"].astype(float).to_numpy())
+        series_policy_entropy[label] = (px, py)
+    if "sigma_stat" in df.columns:
+        sx, sy = _align_xy(x, df["sigma_stat"].astype(float).to_numpy())
+        series_sigma_stat[label] = (sx, sy)
 
     weights_arr = weights if weights is not None else _weights_from_df(df)
     if weights_arr is not None and weights_arr.ndim == 2 and weights_arr.shape[1] >= 1:
@@ -363,6 +373,8 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
     series_topk_hit_rate = {}
     series_active_assets = {}
     series_score_dispersion = {}
+    series_policy_entropy = {}
+    series_sigma_stat = {}
 
     _ingest_run_series(
         args.agent_label,
@@ -384,6 +396,8 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
         series_topk_hit_rate,
         series_active_assets,
         series_score_dispersion,
+        series_policy_entropy,
+        series_sigma_stat,
     )
 
     default_baseline_names = ["buy_and_hold", "equal_weight", "risk_parity", "min_vol"]
@@ -439,6 +453,8 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
             series_topk_hit_rate,
             series_active_assets,
             series_score_dispersion,
+            series_policy_entropy,
+            series_sigma_stat,
         )
         metrics_by_label[label] = baseline_metrics
         included_baselines.append({"label": label, "dir": str(baseline_dir)})
@@ -459,6 +475,8 @@ def main(argv: List[str] | None = None) -> Dict[str, object]:
     _plot_multi_line(series_topk_hit_rate, "Top-k Hit Rate", out_dir / "selection_topk_hit_rate.png", xlabel)
     _plot_multi_line(series_active_assets, "Active Assets", out_dir / "selection_active_assets.png", xlabel)
     _plot_multi_line(series_score_dispersion, "Long Score Dispersion", out_dir / "selection_score_dispersion.png", xlabel)
+    _plot_multi_line(series_policy_entropy, "Policy Entropy (market time)", out_dir / "policy_entropy.png", xlabel)
+    _plot_multi_line(series_sigma_stat, "Policy Sigma (market time)", out_dir / "sigma_stat.png", xlabel)
     _plot_multi_line(series_cash, "Cash Weight (w0)", out_dir / "cash_weight.png", xlabel)
     _plot_multi_line(series_net, "Net Risk Exposure", out_dir / "net_exposure.png", xlabel)
     _plot_multi_line(series_gross, "Gross Risk Exposure", out_dir / "gross_exposure.png", xlabel)

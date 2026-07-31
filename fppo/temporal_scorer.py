@@ -189,6 +189,79 @@ class SmallTCNEncoder(nn.Module):
         return self.network(x.transpose(1, 2)).squeeze(-1)
 
 
+class ModernTCNBlock(nn.Module):
+    """Depthwise large-kernel residual block for causal-window feature encoding."""
+
+    def __init__(
+        self,
+        channels: int,
+        kernel_size: int,
+        dilation: int,
+        dropout: float,
+    ):
+        super().__init__()
+        if kernel_size <= 1 or kernel_size % 2 == 0:
+            raise ValueError("ModernTCN kernel_size must be an odd integer greater than one.")
+        padding = dilation * (kernel_size - 1) // 2
+        expanded = 2 * channels
+        self.depthwise = nn.Conv1d(
+            channels,
+            channels,
+            kernel_size=kernel_size,
+            padding=padding,
+            dilation=dilation,
+            groups=channels,
+        )
+        self.norm = nn.BatchNorm1d(channels)
+        self.expand = nn.Conv1d(channels, expanded, kernel_size=1)
+        self.project = nn.Conv1d(expanded, channels, kernel_size=1)
+        self.activation = nn.GELU()
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        residual = x
+        x = self.depthwise(x)
+        x = self.norm(x)
+        x = self.expand(x)
+        x = self.activation(x)
+        x = self.dropout(x)
+        x = self.project(x)
+        return self.activation(residual + x)
+
+
+class ModernTCNEncoder(nn.Module):
+    """Compact ModernTCN-style encoder kept within the existing TCN budget."""
+
+    def __init__(
+        self,
+        input_dim: int,
+        channels: int,
+        dropout: float,
+        kernel_size: int = 7,
+        dilations: tuple[int, ...] = (1, 2, 4),
+    ):
+        super().__init__()
+        if not dilations or any(dilation <= 0 for dilation in dilations):
+            raise ValueError("ModernTCN dilations must contain positive integers.")
+        self.stem = nn.Conv1d(input_dim, channels, kernel_size=1)
+        self.blocks = nn.Sequential(
+            *[
+                ModernTCNBlock(
+                    channels=channels,
+                    kernel_size=kernel_size,
+                    dilation=dilation,
+                    dropout=dropout,
+                )
+                for dilation in dilations
+            ]
+        )
+        self.pool = nn.AdaptiveAvgPool1d(1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        encoded = self.stem(x.transpose(1, 2))
+        return self.pool(self.blocks(encoded)).squeeze(-1)
+
+
 class TemporalStockScorer(nn.Module):
     def __init__(
         self,

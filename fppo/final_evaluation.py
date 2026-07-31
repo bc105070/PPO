@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+"""Freeze selected artifacts and run the final holdout evidence pipeline.
+
+The workflow copies chosen checkpoints/scores, verifies their hashes, prepares
+an evaluation file with history-only context, then runs models and baselines
+under one documented protocol.
+"""
+
 import argparse
 import hashlib
 import json
@@ -43,6 +50,7 @@ def _sha256(path: Path) -> str:
 
 
 def _validate_source_splits(source_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Assert the final holdout is a sorted, unique, in-master 2025 split."""
     master = pd.read_csv(source_dir / "all_data.csv")
     test = pd.read_csv(source_dir / "test.csv")
     master_dates = pd.to_datetime(master["timestamp"], errors="raise")
@@ -65,6 +73,7 @@ def _write_context_test(
     out_path: Path,
     history_rows: int,
 ) -> dict[str, object]:
+    """Add only pre-test history needed to construct the first evaluation state."""
     _validate_source_splits(source_dir)
     metadata = write_split_with_history_context(
         source_dir / "all_data.csv",
@@ -87,6 +96,7 @@ def freeze_models(
     model_root: Path,
     chosen_default: str,
 ) -> dict[str, object]:
+    """Copy selected checkpoints and scorer bundle into a hash-locked manifest."""
     if chosen_default not in FINAL_MODEL_NAMES:
         raise ValueError(
             f"Chosen default must be one of {FINAL_MODEL_NAMES}, got {chosen_default!r}."
@@ -94,6 +104,8 @@ def freeze_models(
     frozen_dir = out_dir / "frozen"
     frozen_dir.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, object] = {"models": {}}
+    # Freeze exact bytes before holdout replay, preventing later training edits
+    # from silently changing the model evaluated in the final report.
     for model_name in FINAL_MODEL_NAMES:
         relative_path = model_root / model_name / "checkpoint.pt"
         source = project_root / relative_path
@@ -130,6 +142,7 @@ def freeze_models(
 
 
 def _verify_manifest(project_root: Path, manifest: dict[str, object]) -> None:
+    """Fail closed if any frozen model or scorer byte sequence has changed."""
     models = manifest["models"]
     for model_name, metadata in models.items():
         path = project_root / metadata["frozen_path"]
@@ -148,6 +161,7 @@ def _run_backtests(
     manifest: dict[str, object],
     device: str,
 ) -> None:
+    """Launch frozen-model sequential backtests using the shared test context."""
     scorer_path = project_root / manifest["scorer_bundle"]["frozen_path"]
     for model_name, metadata in manifest["models"].items():
         run_dir = out_dir / "runs" / model_name
@@ -338,12 +352,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model-root",
         type=Path,
-        default=Path("runs/scorer_ordered_main"),
+        default=Path("runs/scorer_ordered_p1_fixed"),
     )
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("runs/final_2025"),
+        default=Path("runs/final_2025_p1_repro"),
     )
     parser.add_argument(
         "--chosen-default",

@@ -174,6 +174,15 @@ def compute_eval_metrics(df: pd.DataFrame, ann: float = 252.0) -> Dict[str, floa
     else:
         max_dd_duration = 0
 
+    diagnostic_metrics: Dict[str, float] = {}
+    for column in ("policy_entropy", "sigma_stat"):
+        if column not in df.columns:
+            continue
+        values = pd.to_numeric(df[column], errors="coerce").dropna().to_numpy(dtype=float)
+        if values.size:
+            diagnostic_metrics[f"{column}_mean"] = float(values.mean())
+            diagnostic_metrics[f"{column}_std"] = float(values.std(ddof=0))
+
     return {
         "total_return": total_return,
         "cagr": cagr,
@@ -185,6 +194,7 @@ def compute_eval_metrics(df: pd.DataFrame, ann: float = 252.0) -> Dict[str, floa
         "win_rate": win_rate,
         "max_drawdown_duration_days": max_dd_duration,
         "n_days": int(n),
+        **diagnostic_metrics,
     }
 
 
@@ -247,6 +257,41 @@ def make_report(run_dir: Path, out_dir: Path, cfg: Config) -> None:
         title="Policy entropy and value fit",
         fname="train_entropy_value_fit.png",
     )
+    if any(
+        key in scalars
+        for key in (
+            "market_aux_loss",
+            "market_aux_return_loss",
+            "market_aux_vol_loss",
+            "market_aux_corr_loss",
+        )
+    ):
+        viz.plot_series(
+            scalars,
+            keys=[
+                "market_aux_loss",
+                "market_aux_return_loss",
+                "market_aux_vol_loss",
+                "market_aux_corr_loss",
+            ],
+            title="Market-state auxiliary losses",
+            fname="train_market_aux.png",
+        )
+
+    if any(key.startswith("market_state_") and key.endswith("_z_mean") for key in scalars):
+        viz.plot_series(
+            scalars,
+            keys=[
+                "market_state_recent_trend_z_mean",
+                "market_state_recent_volatility_z_mean",
+                "market_state_window_volatility_z_mean",
+                "market_state_breadth_z_mean",
+                "market_state_cross_section_dispersion_z_mean",
+                "market_state_mean_pairwise_correlation_z_mean",
+            ],
+            title="M2.1 normalized market-state summaries",
+            fname="train_market_state_summary.png",
+        )
 
     viz.plot_series(
         scalars,

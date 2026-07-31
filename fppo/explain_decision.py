@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+"""Render an auditable explanation for one recorded portfolio decision.
+
+The report links a decision date to executed weights, scorer diagnostics, and
+post-settlement accounting while separating ex-ante inputs from realized
+outcome fields.
+"""
+
 import argparse
 import json
 from pathlib import Path
@@ -17,6 +24,7 @@ def _fmt(value: Any, digits: int = 4) -> str:
 
 
 def _asset_names(run_dir: Path, n_assets: int) -> list[str]:
+    """Recover model-order ticker names from the evaluation manifest."""
     manifest_path = run_dir / "evaluation_manifest.json"
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -38,9 +46,12 @@ def explain_decision(
     date_column: str = "decision_timestamp",
     top_n: int = 5,
 ) -> str:
+    """Build a Markdown evidence chain for exactly one row in ``eval.csv``."""
     evaluation = pd.read_csv(run_dir / "eval.csv")
     if date_column not in evaluation.columns:
         raise ValueError(f"Column {date_column!r} is absent from eval.csv.")
+    # Require one unambiguous row; silently choosing a duplicate would break the
+    # evidence chain between the displayed decision and its settled outcome.
     matches = evaluation.index[evaluation[date_column].astype(str) == str(date)]
     if len(matches) != 1:
         raise ValueError(
@@ -55,6 +66,7 @@ def explain_decision(
     if len(weight_columns) < 2:
         raise ValueError("eval.csv does not contain portfolio weight columns.")
 
+    # w0 is cash; remaining columns are executed risky weights in manifest order.
     risky_weights = row[weight_columns[1:]].to_numpy(dtype=float)
     names = _asset_names(run_dir, len(risky_weights))
     order_long = np.argsort(risky_weights)[::-1]

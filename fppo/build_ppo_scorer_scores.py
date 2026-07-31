@@ -139,7 +139,9 @@ def build_score_bundle(
         )
         tcn_rank_scores.append(_rank_or_zero(raw_scores, available))
     tcn_ensemble = np.mean(tcn_rank_scores, axis=0).astype(np.float32)
+
     blend_scores = (0.75 * ridge_scores + 0.25 * tcn_ensemble).astype(np.float32)
+
     ppo_close_columns = sorted(
         column
         for column in frame.columns

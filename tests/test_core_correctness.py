@@ -14,7 +14,7 @@ from fppo.baselines import _risk_parity_weights, _shrink_cov
 from fppo.config import Config, validate_config
 from fppo.env import VectorizedPortfolioEnv
 from fppo.config import V_NOM
-from fppo.models import AssetScorer
+from fppo.models import AssetScorer, PatchTST
 from fppo.portfolio import apply_selection_bias_to_action, compute_costs_from_weights, execute_weights_with_costs, knobs_to_weights, portfolio_weights_from_shares
 from fppo.ppo import RolloutBuffer, build_xz, compute_selection_diagnostics, cross_sectional_rank_loss, ppo_update
 from fppo.reward import compute_reward_terms
@@ -233,6 +233,38 @@ def test_default_configuration_has_no_implicit_scorer() -> None:
 
     assert cfg.selection_score_mode == "none"
     validate_config(cfg)
+
+
+def test_attention_patch_pooling_starts_as_exact_mean_pooling() -> None:
+    torch.manual_seed(11)
+    mean_model = PatchTST(
+        D_MODEL=8,
+        PATCH_LEN=2,
+        N_HEADS=2,
+        N_LAYERS=1,
+        pooling="mean",
+    )
+    attention_model = PatchTST(
+        D_MODEL=8,
+        PATCH_LEN=2,
+        N_HEADS=2,
+        N_LAYERS=1,
+        pooling="attention",
+    )
+    example = torch.randn(3, 8, 5)
+    _ = mean_model(example)
+    _ = attention_model(example)
+    attention_model.load_state_dict(mean_model.state_dict(), strict=False)
+
+    mean_model.eval()
+    attention_model.eval()
+    with torch.no_grad():
+        mean_output = mean_model(example)
+        attention_output = attention_model(example)
+
+    assert torch.allclose(attention_output, mean_output, atol=1e-7)
+    assert attention_model.pool_query is not None
+    assert torch.allclose(attention_model.pool_query, torch.zeros_like(attention_model.pool_query))
 
 
 def test_config_validation_rejects_invalid_probability_and_model_shape() -> None:

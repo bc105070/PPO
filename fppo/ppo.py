@@ -1,18 +1,40 @@
 from __future__ import annotations
 
+"""PPO rollout collection, state construction, diagnostics, and policy updates.
+
+This module bridges the causal environment and neural models. Future returns
+appear only in rewards or training-only auxiliary targets, never in the state
+representation passed to the actor at decision time.
+"""
+
 from typing import Dict, List, Tuple
 
 import torch
 
 from .config import Config, EPS
 from .env import EnvState, VectorizedPortfolioEnv
-from .models import ActorCritic, AssetScorer, PatchTST
+from .models import ActorCritic, AssetScorer, MarketAuxHeads, PatchTST
 from .portfolio import apply_selection_bias_to_action, execute_weights_with_costs, knobs_to_weights
 from .reward import compute_reward_terms
 from .utils import featurize_all_assets, gaussian_entropy, gaussian_logprob
 
 
+# These are raw market-regime summaries taken from the historical state window.
+# They complement M2's normalized PatchTST input without supplying future data.
+MARKET_STATE_STAT_NAMES = (
+    "recent_trend",
+    "recent_volatility",
+    "window_volatility",
+    "breadth",
+    "cross_section_dispersion",
+    "mean_pairwise_correlation",
+)
+MARKET_STATE_STATS_DIM = len(MARKET_STATE_STAT_NAMES)
+MarketStateStats = Tuple[torch.Tensor, torch.Tensor]
+
+
 class RolloutBuffer:
+    """Store one on-policy trajectory and expose flattened PPO minibatches."""
     def __init__(self):
         self.data: Dict[str, List[torch.Tensor]] = {}
 
@@ -24,6 +46,7 @@ class RolloutBuffer:
         return torch.stack(self.data[key], dim=0)
 
     def compute_gae(self, gamma: float, lam: float, v_boot: torch.Tensor) -> None:
+        """Compute generalized advantages backwards, resetting across done flags."""
         rewards = self.stacked("r")  # [T, B, 1]
         values = self.stacked("v")
         dones = self.stacked("done")
@@ -63,9 +86,11 @@ class RolloutBuffer:
 
 
 def build_xz(state: EnvState) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Split an environment state into market history ``x`` and account state ``z``."""
     # x: [B, L, F_flat]
     x = featurize_all_assets(state.mkt_window)
     # z: [B, internal_dim]
+    # z contains current holdings/accounting summaries, never future returns.
     z = torch.cat([
         state.w_prev[:, 1:],
         state.w_prev[:, :1],
@@ -79,9 +104,221 @@ def build_xz(state: EnvState) -> Tuple[torch.Tensor, torch.Tensor]:
     return x, z
 
 
-def build_h_from_xz(x: torch.Tensor, z: torch.Tensor, patchtst: PatchTST) -> torch.Tensor:
+def build_market_state_summary(
+    x: torch.Tensor,
+    z: torch.Tensor,
+    recent_window: int,
+) -> torch.Tensor:
+    """Summarize the raw-return market regime from an already historical window.
+
+    `x` contains exactly the observations available to the policy. Feature zero
+    is the one-period asset return, so the summary intentionally does not use
+    `r_next`, future target labels, prices after the decision point, or scorer
+    outputs.
+    """
+    if x.ndim != 3 or z.ndim != 2:
+        raise ValueError("Expected x=[batch,time,features] and z=[batch,features].")
+    n_assets = (z.shape[-1] - 5) // 3
+    if n_assets <= 0 or (z.shape[-1] - 5) % 3 != 0:
+        raise ValueError(f"Could not infer asset count from z={tuple(z.shape)}.")
+    if x.shape[-1] % n_assets != 0:
+        raise ValueError(f"Could not reshape x={tuple(x.shape)} into {n_assets} assets.")
+    if recent_window <= 0:
+        raise ValueError("recent_window must be positive.")
+
+    batch_size, window_len, flat_dim = x.shape
+    per_asset_features = flat_dim // n_assets
+    asset_returns = x.reshape(batch_size, window_len, n_assets, per_asset_features)[..., 0]
+    recent_len = min(int(recent_window), window_len)
+    recent_asset_returns = asset_returns[:, -recent_len:]
+    market_returns = asset_returns.mean(dim=-1)
+    recent_market_returns = market_returns[:, -recent_len:]
+
+    recent_trend = recent_market_returns.mean(dim=-1)
+    recent_volatility = recent_market_returns.std(dim=-1, unbiased=False)
+    window_volatility = market_returns.std(dim=-1, unbiased=False)
+    latest_returns = asset_returns[:, -1]
+    breadth = (latest_returns > 0.0).to(x.dtype).mean(dim=-1)
+    cross_section_dispersion = latest_returns.std(dim=-1, unbiased=False)
+
+    # Mean pairwise correlation can be computed from standardized returns and
+    # their cross-sectional sum, avoiding an expensive B x N x N matrix.
+    if n_assets <= 1 or window_len <= 1:
+        mean_pairwise_correlation = x.new_zeros(batch_size)
+    else:
+        centered = asset_returns - asset_returns.mean(dim=1, keepdim=True)
+        asset_scale = torch.sqrt(centered.square().mean(dim=1)).clamp_min(1e-6)
+        standardized = centered / asset_scale.unsqueeze(1)
+        standardized_sum = standardized.sum(dim=-1)
+        mean_pairwise_correlation = (
+            standardized_sum.square().mean(dim=-1) - float(n_assets)
+        ) / float(n_assets * (n_assets - 1))
+        mean_pairwise_correlation = mean_pairwise_correlation.clamp(-1.0, 1.0)
+
+    return torch.stack(
+        (
+            recent_trend,
+            recent_volatility,
+            window_volatility,
+            breadth,
+            cross_section_dispersion,
+            mean_pairwise_correlation,
+        ),
+        dim=-1,
+    )
+
+
+def fit_market_state_stats(
+    features: torch.Tensor,
+    win_len: int,
+    recent_window: int,
+) -> MarketStateStats:
+    """Fit M2.1 state-summary normalization on training windows only."""
+    if features.ndim != 3:
+        raise ValueError("features must have shape [time, assets, features].")
+    if win_len <= 0 or recent_window <= 0:
+        raise ValueError("win_len and recent_window must be positive.")
+    if recent_window > win_len:
+        raise ValueError("recent_window must not exceed win_len.")
+    if features.shape[0] <= win_len:
+        raise ValueError("Need more training rows than win_len to fit market-state statistics.")
+
+    # `unfold` produces historical windows ending at each valid decision time.
+    windows = features.unfold(0, win_len, 1)[:-1].permute(0, 3, 1, 2)
+    n_assets = features.shape[1]
+    dummy_z = features.new_zeros((windows.shape[0], 3 * n_assets + 5))
+    summaries = []
+    for start in range(0, windows.shape[0], 256):
+        window_batch = windows[start:start + 256].reshape(
+            -1, win_len, features.shape[1] * features.shape[2]
+        )
+        summaries.append(
+            build_market_state_summary(
+                window_batch,
+                dummy_z[start:start + 256],
+                recent_window,
+            )
+        )
+    summary = torch.cat(summaries, dim=0)
+    return summary.mean(dim=0), summary.std(dim=0, unbiased=False).clamp_min(1e-6)
+
+
+def normalize_market_state_summary(
+    summary: torch.Tensor,
+    stats: MarketStateStats,
+) -> torch.Tensor:
+    mean, std = stats
+    if mean.shape != (MARKET_STATE_STATS_DIM,) or std.shape != (MARKET_STATE_STATS_DIM,):
+        raise ValueError("Market-state normalizer must contain one mean/std per summary feature.")
+    return (summary - mean) / std.clamp_min(1e-6)
+
+
+def build_h_from_xz(
+    x: torch.Tensor,
+    z: torch.Tensor,
+    patchtst: PatchTST,
+    cfg: Config | None = None,
+    market_state_stats: MarketStateStats | None = None,
+    market_state_summary: torch.Tensor | None = None,
+) -> torch.Tensor:
+    # Learned embedding consumes historical x only; optional regime summaries
+    # are normalized with statistics fitted on training windows.
     e = patchtst(x)
+    if cfg is not None and cfg.market_state_stats_enabled:
+        if market_state_stats is None:
+            raise ValueError("M2.1 requires training-fitted market-state normalization statistics.")
+        raw_summary = market_state_summary
+        if raw_summary is None:
+            raw_summary = build_market_state_summary(
+                x, z, cfg.market_state_recent_window
+            )
+        summary = normalize_market_state_summary(raw_summary, market_state_stats)
+        return torch.cat([e, summary, z], dim=-1)
     return torch.cat([e, z], dim=-1)
+
+
+def build_market_aux_targets(
+    returns: torch.Tensor,
+    ptrs: List[int],
+    step_counts: List[int],
+    episode_length: int,
+    return_horizon: int,
+    vol_horizon: int,
+    corr_horizon: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Build training-only future market targets for the current decision times.
+
+    The returned targets are never part of EnvState or policy inputs. A column
+    is masked when its future horizon crosses the data or episode boundary.
+    """
+    if returns.ndim != 2:
+        raise ValueError("returns must have shape [time, assets].")
+    horizons = (return_horizon, vol_horizon, corr_horizon)
+    if any(h <= 0 for h in horizons):
+        raise ValueError("Auxiliary horizons must be positive.")
+    if len(ptrs) != len(step_counts):
+        raise ValueError("ptrs and step_counts must have the same length.")
+
+    # These targets supervise representation learning after the decision. The
+    # mask prevents horizons that spill past an episode/data boundary.
+    target = returns.new_zeros((len(ptrs), 3))
+    mask = returns.new_zeros((len(ptrs), 3))
+    market_returns = returns.mean(dim=-1)
+    total_steps = returns.shape[0]
+    for row, (ptr, step_count) in enumerate(zip(ptrs, step_counts)):
+        for col, horizon in enumerate(horizons):
+            start = ptr + 1
+            end = start + horizon
+            crosses_data = end > total_steps
+            crosses_episode = step_count + horizon >= episode_length
+            if crosses_data or crosses_episode:
+                continue
+            window = market_returns[start:end]
+            if col == 0:
+                target[row, col] = torch.prod(1.0 + window) - 1.0
+            elif col == 1:
+                target[row, col] = torch.log(torch.clamp(window.std(unbiased=False), min=1e-6))
+            else:
+                asset_window = returns[start:end]
+                if asset_window.shape[0] < 2:
+                    continue
+                centered = asset_window - asset_window.mean(dim=0, keepdim=True)
+                cov = centered.T @ centered / max(asset_window.shape[0] - 1, 1)
+                scale = torch.sqrt(torch.diag(cov).clamp_min(1e-8))
+                corr = cov / (scale[:, None] * scale[None, :] + 1e-8)
+                n_assets = corr.shape[0]
+                upper = corr[torch.triu_indices(n_assets, n_assets, offset=1).unbind()]
+                if upper.numel() == 0:
+                    continue
+                mean_corr = upper.mean().clamp(-0.999, 0.999)
+                target[row, col] = 0.5 * torch.log((1.0 + mean_corr) / (1.0 - mean_corr))
+            mask[row, col] = 1.0
+    return target, mask
+
+
+def fit_market_aux_target_stats(
+    returns: torch.Tensor,
+    return_horizon: int,
+    vol_horizon: int,
+    corr_horizon: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Fit auxiliary-target normalization statistics on the training data."""
+    ptrs = list(range(returns.shape[0]))
+    step_counts = [0] * len(ptrs)
+    raw, mask = build_market_aux_targets(
+        returns,
+        ptrs,
+        step_counts,
+        returns.shape[0] + 1,
+        return_horizon,
+        vol_horizon,
+        corr_horizon,
+    )
+    count = mask.sum(dim=0).clamp_min(1.0)
+    mean = (raw * mask).sum(dim=0) / count
+    variance = (((raw - mean) * mask).square()).sum(dim=0) / count
+    std = torch.sqrt(variance).clamp_min(1e-6)
+    return mean, std
 
 
 def build_ht(state: EnvState, patchtst: PatchTST) -> torch.Tensor:
@@ -282,7 +519,10 @@ def collect_rollout(
     cfg: Config,
     lam_short: float = 0.0,
     track_weights: bool = False,
+    market_aux_stats: Tuple[torch.Tensor, torch.Tensor] | None = None,
+    market_state_stats: MarketStateStats | None = None,
 ):
+    """Sample actions, step the environment, and record one on-policy rollout."""
     buffer = RolloutBuffer()
     weights_log = []
     state = env.state
@@ -290,8 +530,32 @@ def collect_rollout(
     S_MAX = (cfg.l_max - 1.0) / 2.0
 
     for _ in range(cfg.rollout_len):
+        aux_target, aux_mask = build_market_aux_targets(
+            env.returns,
+            env.ptrs,
+            env.step_counts,
+            env.episode_length,
+            cfg.market_aux_return_horizon,
+            cfg.market_aux_vol_horizon,
+            cfg.market_aux_corr_horizon,
+        )
+        if market_aux_stats is not None:
+            target_mean, target_std = market_aux_stats
+            aux_target = (aux_target - target_mean) / target_std
         x, z = build_xz(state)
-        h = build_h_from_xz(x, z, patchtst)
+        raw_market_state_summary = (
+            build_market_state_summary(x, z, cfg.market_state_recent_window)
+            if cfg.market_state_stats_enabled
+            else None
+        )
+        h = build_h_from_xz(
+            x,
+            z,
+            patchtst,
+            cfg,
+            market_state_stats,
+            raw_market_state_summary,
+        )
         selection_scores = resolve_selection_scores(state, x, z, asset_scorer, cfg)
 
         mu_a, sigma_a, v = policy(h)
@@ -361,7 +625,7 @@ def collect_rollout(
         if track_weights:
             weights_log.append(w_real.mean(dim=0).detach().cpu().numpy())
 
-        buffer.add({
+        entry = {
             "x": x.detach(),
             "z": z.detach(),
             "base_selection_scores": state.selection_scores.detach(),
@@ -436,12 +700,17 @@ def collect_rollout(
             "liquidity_clip_fraction": info["liquidity_clip_fraction"].detach(),
             "liquidity_max_participation": info["liquidity_max_participation"].detach(),
             "sigma_a": sigma_a.detach(),
-        })
+            "market_aux_target": aux_target.detach(),
+            "market_aux_mask": aux_mask.detach(),
+        }
+        if raw_market_state_summary is not None:
+            entry["market_state_summary"] = raw_market_state_summary.detach()
+        buffer.add(entry)
         state = next_state
 
     # bootstrap V(s_T)
     xT, zT = build_xz(state)
-    hT = build_h_from_xz(xT, zT, patchtst)
+    hT = build_h_from_xz(xT, zT, patchtst, cfg, market_state_stats)
     _, _, vT = policy(hT)
     buffer.compute_gae(cfg.gamma, cfg.gae_lambda, vT.detach())
 
@@ -456,7 +725,10 @@ def ppo_update(
     opt: torch.optim.Optimizer,
     buf: RolloutBuffer,
     cfg: Config,
+    market_aux_heads: MarketAuxHeads | None = None,
+    market_state_stats: MarketStateStats | None = None,
 ) -> Dict[str, float]:
+    """Optimize clipped PPO policy/value objectives over shuffled rollout batches."""
     loss_pi_total = 0.0
     loss_v_total = 0.0
     entropy_total = 0.0
@@ -466,6 +738,11 @@ def ppo_update(
     scorer_rank_loss_total = 0.0
     scorer_anchor_loss_total = 0.0
     scorer_residual_abs_total = 0.0
+    market_aux_total = 0.0
+    market_aux_return_total = 0.0
+    market_aux_vol_total = 0.0
+    market_aux_corr_total = 0.0
+    market_aux_valid_total = 0.0
     kl_early_stop_count = 0
     kl_stop_value = 0.0
     n_batches = 0
@@ -490,7 +767,7 @@ def ppo_update(
                 adv.std(unbiased=False) + 1e-8
             )
 
-            h = build_h_from_xz(x, z, patchtst)
+            h = build_h_from_xz(x, z, patchtst, cfg, market_state_stats)
             if cfg.selection_score_mode == "learned":
                 selection_scores = asset_scorer(x, z)
                 scorer_rank_loss = cross_sectional_rank_loss(
@@ -541,6 +818,36 @@ def ppo_update(
 
             loss_v = cfg.vf_coef * ((v - ret) ** 2).mean()
 
+            if market_aux_heads is not None and cfg.market_aux_enabled:
+                aux_pred = market_aux_heads(patchtst(x))
+                aux_target = mb["market_aux_target"]
+                aux_mask = mb["market_aux_mask"]
+                aux_errors = (
+                    torch.nn.functional.smooth_l1_loss(
+                        aux_pred[:, 0:1], aux_target[:, 0:1], reduction="none"
+                    ),
+                    (aux_pred[:, 1:2] - aux_target[:, 1:2]).square(),
+                    (aux_pred[:, 2:3] - aux_target[:, 2:3]).square(),
+                )
+                aux_losses = []
+                for error, valid in zip(aux_errors, aux_mask.split(1, dim=-1)):
+                    aux_losses.append((error * valid).sum() / valid.sum().clamp_min(1.0))
+                market_aux_return = aux_losses[0]
+                market_aux_vol = aux_losses[1]
+                market_aux_corr = aux_losses[2]
+                market_aux_loss = (
+                    cfg.market_aux_return_coef * market_aux_return
+                    + cfg.market_aux_vol_coef * market_aux_vol
+                    + cfg.market_aux_corr_coef * market_aux_corr
+                )
+                market_aux_valid = aux_mask.mean()
+            else:
+                market_aux_return = x.new_zeros(())
+                market_aux_vol = x.new_zeros(())
+                market_aux_corr = x.new_zeros(())
+                market_aux_loss = x.new_zeros(())
+                market_aux_valid = x.new_zeros(())
+
             approx_kl = ((ratio - 1.0) - log_ratio).mean()
             clip_fraction = ((ratio - 1.0).abs() > cfg.clip_eps).float().mean()
             ret_var = torch.var(ret, unbiased=False)
@@ -558,6 +865,7 @@ def ppo_update(
             loss = (
                 loss_pi
                 + loss_v
+                + market_aux_loss
                 + cfg.scorer_rank_coef * scorer_rank_loss
                 + cfg.scorer_anchor_coef * scorer_anchor_loss
             )
@@ -579,6 +887,11 @@ def ppo_update(
             scorer_rank_loss_total += float(scorer_rank_loss.detach().cpu())
             scorer_anchor_loss_total += float(scorer_anchor_loss.detach().cpu())
             scorer_residual_abs_total += float(scorer_residual_abs.detach().cpu())
+            market_aux_total += float(market_aux_loss.detach().cpu())
+            market_aux_return_total += float(market_aux_return.detach().cpu())
+            market_aux_vol_total += float(market_aux_vol.detach().cpu())
+            market_aux_corr_total += float(market_aux_corr.detach().cpu())
+            market_aux_valid_total += float(market_aux_valid.detach().cpu())
             n_batches += 1
 
         if kl_early_stop_count:
@@ -595,6 +908,11 @@ def ppo_update(
         "scorer_rank_loss": scorer_rank_loss_total / n_batches,
         "scorer_anchor_loss": scorer_anchor_loss_total / n_batches,
         "scorer_residual_abs": scorer_residual_abs_total / n_batches,
+        "market_aux_loss": market_aux_total / n_batches,
+        "market_aux_return_loss": market_aux_return_total / n_batches,
+        "market_aux_vol_loss": market_aux_vol_total / n_batches,
+        "market_aux_corr_loss": market_aux_corr_total / n_batches,
+        "market_aux_valid_frac": market_aux_valid_total / n_batches,
         "kl_early_stop_count": float(kl_early_stop_count),
         "kl_stop_value": kl_stop_value,
     }

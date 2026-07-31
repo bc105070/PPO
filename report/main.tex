@@ -26,18 +26,18 @@
 \setlength{\floatsep}{10pt plus 2pt minus 2pt}
 \setlength{\intextsep}{10pt plus 2pt minus 2pt}
 \title{Simulator-Aware PPO for Portfolio Management under Market Frictions}
-\author{Author information placeholder}
-\date{June 2026}
+\author{Zijian Luo\\Master of Management and Digital Technology}
+\date{July 2026}
 
 \begin{document}
 
 \maketitle
 
 \begin{abstract}
-Reliable portfolio RL depends as much on information timing, wealth accounting, and execution assumptions as on the policy optimizer. This report develops a continuous-action Proximal Policy Optimization (PPO) system with a PatchTST market encoder, executable portfolio constraints, transaction costs, liquidity-aware execution, and recorded training diagnostics. The evaluation uses a time-ordered protocol in which external scorer values are lagged by one trading day, observations before each evaluation period provide feature history only, transaction costs enter wealth once, and metrics begin from initial wealth. On the 2024 development period, the trainable hybrid scorer returned $28.84\%$ with a Sharpe ratio of $1.924$. The same development-selected candidate recorded the highest observed return, $23.85\%$, and Sharpe ratio, $1.187$, in the corrected 2025 holdout re-evaluation, while minimum volatility had the smallest drawdown. A block-bootstrap interval for the hybrid's terminal-wealth advantage over equal weight included zero. The 2025 period cannot be treated as a fully untouched holdout because an earlier invalid run exposed its outcomes. The experiments therefore provide descriptive evidence that scorer-enhanced PPO can rank competitively under the stated simulator and data protocol, but they do not establish stable superiority over classical baselines or generalization across seeds, universes, and market regimes.
+Portfolio management is a sequential decision problem: the information available at rebalancing, the positions carried from earlier trades, and the cost of changing them all shape subsequent wealth. In this setting, the performance of a Proximal Policy Optimization (PPO) strategy depends not only on the optimizer but also on the simulator that defines the decision problem. This report develops FPPO, a continuous-action PPO framework whose state combines lagged market information, account variables, and cross-sectional stock-ranking signals. A PatchTST encoder summarizes the market history, while an execution layer transforms policy outputs into feasible long--short portfolios subject to transaction costs and volume-based trade limits. The experiments follow a time-ordered design: market features and scorer values are lagged by one trading day, and each rebalance affects wealth through the subsequent return and its execution cost. In the recorded studies, the scorer shifted PPO toward a more concentrated, actively rebalanced portfolio and was associated with better risk-adjusted outcomes, alongside higher turnover and deeper drawdowns. The findings emphasise that timing, accounting, and execution design are part of the portfolio-RL problem itself, rather than secondary implementation choices.
 \end{abstract}
 
-\noindent\textbf{Keywords:} reinforcement learning, portfolio management, Proximal Policy Optimization, market frictions, simulator design, technical report
+\noindent\textbf{Keywords:} financial reinforcement learning, transaction costs, execution constraints, backtest validity, temporal representation, reproducibility
 
 \input{sections/introduction}
 \input{sections/prior_work}

@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+"""Portfolio parameterization and execution-aware transaction-cost accounting.
+
+PPO emits unconstrained knobs.  This module maps them to self-financing target
+weights, converts targets to tradable shares, applies liquidity limits, and
+returns the executed weights plus the costs charged by the environment.
+"""
+
 from dataclasses import dataclass
 from typing import Tuple
 
@@ -14,6 +21,7 @@ def apply_selection_bias_to_action(
     selection_scores: torch.Tensor | None = None,
     selection_bias_scale: float = 0.0,
 ) -> torch.Tensor:
+    """Tilt long/short logits with an external scorer without changing controls."""
     if selection_scores is None or float(selection_bias_scale) == 0.0:
         return a
 
@@ -68,6 +76,7 @@ def knobs_to_weights(
             keep_mask.scatter_(1, keep_idx, True)
             z_p = torch.where(keep_mask, z_p, torch.full_like(z_p, -1e9))
 
+    # Softmax distributions keep each long and short sleeve internally normalized.
     p = torch.softmax(z_p, dim=-1)
     n = torch.softmax(z_n, dim=-1)
     c = torch.sigmoid(u_c)
@@ -87,6 +96,7 @@ def knobs_to_weights(
 
 @dataclass
 class ExecutionCosts:
+    """Executed shares, realized weights, and all fee/liquidity diagnostics."""
     w_exec: torch.Tensor
     q: torch.Tensor
     dq: torch.Tensor
@@ -103,6 +113,7 @@ def portfolio_weights_from_shares(
     prices: torch.Tensor,
     wealth: torch.Tensor,
 ) -> torch.Tensor:
+    """Mark shares to current wealth and infer the residual cash allocation."""
     nominal_base = V_NOM * torch.clamp(wealth, min=EPS)
     actual_risk_w = q * prices / nominal_base
     actual_cash_w = 1.0 - actual_risk_w.sum(dim=-1, keepdim=True)
@@ -119,15 +130,23 @@ def execute_weights_with_costs(
     impact_alpha: float = 1.0,
     adv_participation_limit: float = 0.0,
 ) -> ExecutionCosts:
+    """Execute a target allocation at current prices and calculate trading costs.
+
+    Costs are returned as rates relative to the fixed nominal convention.  The
+    caller is responsible for charging ``c_tot`` exactly once in wealth space.
+    """
     if wealth is None:
         wealth = torch.ones(q_prev.shape[0], 1, device=q_prev.device, dtype=q_prev.dtype)
     nominal_base = V_NOM * torch.clamp(wealth, min=EPS)
     w_risk = w_exec[:, 1:]
     A_nom = nominal_base * w_risk
     q_star = A_nom / (prices + EPS)
+    # Discrete share rounding makes the executed portfolio differ from its target.
     q_target = round_to_step(q_star, DQ_STEP)
     dq_target = q_target - q_prev
 
+    # A participation cap partially fills oversized orders instead of assuming
+    # unlimited liquidity; the remaining deviation persists in actual weights.
     if adv is not None and adv_participation_limit > 0.0:
         adv_clamped = torch.clamp(adv, min=EPS)
         dq_limit = adv_clamped * float(adv_participation_limit)
@@ -144,6 +163,8 @@ def execute_weights_with_costs(
 
     actual_w_exec = portfolio_weights_from_shares(q, prices, wealth)
 
+    # Keep analytic (ante) and exchange-rounded (post) fee calculations separate:
+    # the post value is the amount that is actually charged to portfolio wealth.
     C_cat_ante = K_CAT * dq.abs()
     C_taf_ante = torch.where(dq < 0, K_TAF * dq.abs(), torch.zeros_like(dq))
     c_ante = (C_cat_ante + C_taf_ante) / V_NOM

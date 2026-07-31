@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+"""Single-source-of-truth wealth transition and reward shaping formulas."""
+
 from dataclasses import dataclass
 
 import torch
@@ -9,6 +11,7 @@ from .config import Config, EPS_GROSS, EPS_WEALTH
 
 @dataclass(frozen=True)
 class RewardTerms:
+    """Named accounting outputs retained for learning, evaluation, and audit logs."""
     W_next_raw: torch.Tensor
     W_next_clamped: torch.Tensor
     W_peak_next: torch.Tensor
@@ -41,6 +44,8 @@ def compute_reward_terms(
     Transaction costs enter once through ``W_next_raw``. The reward then uses
     net log-wealth growth and subtracts only behavioral shaping penalties.
     """
+    # Costs are monetary cash losses, so they are subtracted once from wealth,
+    # rather than being deducted again as a separate reward component.
     W_next_raw = W_prev * gross - cost_total
     bankrupt = W_next_raw <= EPS_WEALTH
     W_next_clamped = torch.clamp(W_next_raw, min=EPS_WEALTH)
@@ -55,6 +60,7 @@ def compute_reward_terms(
         min=EPS_WEALTH,
     )
 
+    # Behavioral penalties shape the policy but never alter the wealth ledger.
     cash_weight = w_exec[:, :1]
     cash_holding = (cash_weight >= cfg.cash_tau).to(cash_weight.dtype)
     cash_age_cap = float(
