@@ -1,0 +1,19 @@
+\begin{table}[H]
+\centering
+\caption{Development-period PPO tuning comparison.}
+\label{tab:ppo-tuning}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Variant & Total Return & Sharpe & Max Drawdown & Eval L1 Turnover \\
+\midrule
+\texttt{relaxed\_default} & 0.2053 & 1.8951 & -0.0652 & 0.1097 \\
+\texttt{sigma\_final\_035} & 0.2261 & 2.0693 & -0.0653 & 0.1257 \\
+\texttt{sigma\_final\_050} & 0.2060 & 1.8737 & -0.0648 & 0.0625 \\
+\texttt{turnover\_0006} & 0.2160 & 2.0770 & -0.0571 & 0.1066 \\
+\texttt{turnover\_001} & 0.1947 & 1.8467 & -0.0601 & 0.1174 \\
+\texttt{long\_only\_relaxed} & 0.1823 & 1.7260 & -0.0643 & 0.0627 \\
+Risk Parity baseline & 0.1772 & 1.8102 & -0.0546 & n/a \\
+\bottomrule
+\end{tabular}
+\end{table}

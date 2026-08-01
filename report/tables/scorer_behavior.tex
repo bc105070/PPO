@@ -1,0 +1,23 @@
+\begin{table}[H]
+\centering
+\caption{Portfolio-behavior diagnostics for the no-scorer and trainable-hybrid PPO variants on the corrected 2024 development period. Top-weight and active-position measures include cash, so they describe the executed account allocation rather than only risky-stock weights.}
+\label{tab:scorer-behavior}
+\scriptsize
+\begin{tabular}{lccc}
+\toprule
+Diagnostic & No-Scorer PPO & Trainable Hybrid PPO & Change \\
+\midrule
+Final wealth & 1.2053 & 1.2884 & higher \\
+Mean cash weight & 0.0546 & 0.0682 & higher \\
+Mean one-way turnover & 0.0549 & 0.1355 & higher \\
+Long exposure plus cash & 1.0013 & 1.0187 & slightly higher \\
+Short exposure & 0.0013 & 0.0187 & higher \\
+Top-10 long-or-cash weight & 0.4093 & 0.4514 & more concentrated \\
+Positions above 1\% & 41.1 & 36.7 & fewer small positions \\
+Positions above 2\% & 18.2 & 21.4 & more medium positions \\
+Selection-rank IC & 0.0000 & 0.0147 & positive \\
+Top-$k$ hit rate & 0.0000 & 0.5211 & positive \\
+Top--bottom spread & 0.0000 & 0.0006 & positive \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -1,0 +1,54 @@
+% !TEX root = main.tex
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage[numbers]{natbib}
+\usepackage{hyperref}
+\usepackage{caption}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\title{Simulator-Aware PPO for Portfolio Management under Market Frictions}
+\author{Zijian Luo\\Master of Management and Digital Technology}
+\date{July 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Portfolio management is a sequential decision problem: the information available at rebalancing, the positions carried from earlier trades, and the cost of changing them all shape subsequent wealth. In this setting, the performance of a Proximal Policy Optimization (PPO) strategy depends not only on the optimizer but also on the simulator that defines the decision problem. This report develops FPPO, a continuous-action PPO framework whose state combines lagged market information, account variables, and cross-sectional stock-ranking signals. A PatchTST encoder summarizes the market history, while an execution layer transforms policy outputs into feasible long--short portfolios subject to transaction costs and volume-based trade limits. The experiments follow a time-ordered design: market features and scorer values are lagged by one trading day, and each rebalance affects wealth through the subsequent return and its execution cost. In the recorded studies, the scorer shifted PPO toward a more concentrated, actively rebalanced portfolio and was associated with better risk-adjusted outcomes, alongside higher turnover and deeper drawdowns. The findings emphasise that timing, accounting, and execution design are part of the portfolio-RL problem itself, rather than secondary implementation choices.
+\end{abstract}
+
+\noindent\textbf{Keywords:} financial reinforcement learning, transaction costs, execution constraints, backtest validity, temporal representation, reproducibility
+
+\input{sections/introduction}
+\input{sections/prior_work}
+\input{sections/methodology}
+\input{sections/numerical_studies}
+\input{sections/conclusions}
+
+\appendix
+\input{sections/appendix}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

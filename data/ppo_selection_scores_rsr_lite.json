@@ -1,0 +1,9 @@
+{
+  "out_path": "data/ppo_selection_scores_rsr_lite.npz",
+  "rows": 2766,
+  "assets": 50,
+  "available_rows": 2495,
+  "first_available_date": "2016-02-01",
+  "score_key": "rsr_lite",
+  "no_lookahead": "Scores use F3 features, temporal windows, and rolling-correlation relations ending at the current date. Use selection_score_lag=1 when feeding this bundle to PPO."
+}

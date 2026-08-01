@@ -1,0 +1,25 @@
+.DS_Store
+__pycache__/
+.pytest_cache/
+*.pyc
+*.Rhistory
+
+# Generated training and evaluation artifacts
+runs/
+tmp/
+
+# Local data/download caches
+data/market_2015_2025/download_cache/
+data/*_smoke.json
+data/*_smoke.npz
+
+# Large paper assets and compiled report outputs
+papers/*.pdf
+report.zip
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.log
+report/*.out
+report/*.pdf
+report/*.synctex.gz

@@ -1,0 +1,52 @@
+{
+  "dataset_spec": {
+    "start": "2022-01-03",
+    "end": "2024-12-31",
+    "train_end": "2024-01-01",
+    "valid_end": "2024-07-01",
+    "test_end": "2025-01-01",
+    "label_horizon": 5,
+    "auto_adjust": true,
+    "batch_size": 8,
+    "max_retries": 4,
+    "pause_seconds": 1.5
+  },
+  "asset_count": 50,
+  "macro_count": 6,
+  "column_count": 307,
+  "quality": {
+    "source_csv": "/Users/luozijian/Desktop/PPO/all_data.csv",
+    "complete_rows": 752,
+    "missing_cells_after_drop": 0,
+    "duplicate_timestamps": 0,
+    "effective_start": "2022-01-03",
+    "effective_end": "2024-12-30"
+  },
+  "split": {
+    "requested_boundaries": {
+      "train_end_exclusive": "2024-01-01",
+      "valid_end_exclusive": "2024-07-01",
+      "test_end_exclusive": "2025-01-01"
+    },
+    "label_horizon": 5,
+    "purged_train_rows": 5,
+    "purged_valid_rows": 5,
+    "splits": {
+      "train": {
+        "rows": 496,
+        "start": "2022-01-03",
+        "end": "2023-12-21"
+      },
+      "valid": {
+        "rows": 119,
+        "start": "2024-01-02",
+        "end": "2024-06-21"
+      },
+      "test": {
+        "rows": 127,
+        "start": "2024-07-01",
+        "end": "2024-12-30"
+      }
+    }
+  }
+}

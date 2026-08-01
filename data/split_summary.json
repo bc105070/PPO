@@ -1,0 +1,12 @@
+{
+  "source": "/Users/luozijian/Desktop/PPO/train.csv",
+  "train_path": "data/train.csv",
+  "test_path": "data/test.csv",
+  "train_ratio": 0.8,
+  "train_rows": 420,
+  "test_rows": 106,
+  "train_start": "2022-01-03",
+  "train_end": "2023-09-05",
+  "test_start": "2023-09-06",
+  "test_end": "2024-02-06"
+}

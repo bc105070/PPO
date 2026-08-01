@@ -1,0 +1,35 @@
+{
+  "source_dir": "data/market_2015_2025",
+  "out_path": "data/timesfm_selection_scores_2015_2024.npz",
+  "config": {
+    "model_id": "google/timesfm-2.5-200m-transformers",
+    "context_len": 256,
+    "forecast_horizon": 5,
+    "batch_size": 64,
+    "device": "cpu",
+    "dtype": "float32",
+    "start_date": null,
+    "end_date": "2024-12-31",
+    "max_dates": null,
+    "asset_limit": null,
+    "include_hidden": true,
+    "dry_run": false,
+    "progress_every": 50
+  },
+  "rows": 2766,
+  "assets": 50,
+  "computed_dates": 2261,
+  "computed_asset_predictions": 113050,
+  "first_computed_date": "2016-01-07",
+  "last_computed_date": "2024-12-31",
+  "hidden_representation_available": true,
+  "hidden_dim": 1280,
+  "score_keys": [
+    "timesfm_forecast_rank",
+    "timesfm_uncertainty_rank",
+    "timesfm_risk_adjusted",
+    "timesfm_hidden_projection",
+    "timesfm_composite"
+  ],
+  "no_lookahead": "Each score at date t uses only log close values through date t. Use selection_score_lag=1 when feeding this bundle to PPO."
+}

@@ -1,0 +1,87 @@
+\section{Numerical Studies}
+\label{sec:numerical-studies}
+
+\subsection{Data, protocol, and baselines}
+
+The project uses daily data for 50 U.S. large-cap stocks together with six macro proxy series. The corrected workflow uses 2015--2023 for training, 2024 for development and model selection, and 2025 as a holdout year. Five trading days are left between scorer splits so that five-day forward labels finish before the next period begins. Each evaluation file also includes 32 observations before the split boundary to construct the first market window, but returns from those context rows are not scored. A rebalance at date $t$ uses market features and external scorer values available by $t-1$, and the resulting wealth is recorded at $t+1$. Sharpe ratios use daily simple returns, a zero risk-free rate, and 252-day annualization. This protocol prevents the execution-day scorer leakage found in the earlier runs.
+
+The report compares PPO variants against buy-and-hold, equal weight, risk parity, and minimum volatility. These rules do not cover the full range of institutional portfolio methods, but they provide interpretable reference points for return, risk-adjusted performance, and drawdown. The fixed universe introduces survivorship bias because it is based on a current large-cap stock list rather than point-in-time index constituents; this limitation is revisited in Section~\ref{sec:conclusions}.
+
+\subsection{Development-period reference result}
+
+Table~\ref{tab:dev-baselines} compares the best-Sharpe PPO tuning variant with the four baselines on the corrected 2024 development period. The moderate turnover-penalty variant reached a Sharpe ratio of $2.0770$, compared with $1.9217$ for buy-and-hold and $1.8675$ for equal weight. Its return was $0.2160$, below buy-and-hold at $0.2293$, while minimum volatility had the smallest drawdown. These values are development results used for diagnosis and model selection, not independent test estimates.
+
+\input{tables/dev_baselines.tex}
+
+\subsection{Market-friction ablation}
+
+Transaction costs reduced total return from $0.2904$ to $0.2884$ when the same checkpoint and action path were replayed with costs enabled. Turnover is identical in the two replays, so the difference arises from wealth accounting rather than a policy response. Figure~\ref{fig:cost-ablation} reports the wealth, drawdown, turnover, and cumulative cost paths, and Table~\ref{tab:cost-ablation} gives the endpoint metrics.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.94\textwidth]{figures/cost_ablation_panel.png}
+  \caption{Development-period cost ablation. The no-cost replay has the same turnover profile as the with-cost replay, but its cumulative cost rate is zero by construction and its final wealth is slightly higher. This figure is useful primarily as a simulator-accounting check rather than as a policy-comparison result.}
+  \label{fig:cost-ablation}
+\end{figure}
+
+\input{tables/cost_ablation.tex}
+
+The Sharpe ratio also fell from $1.9356$ to $1.9242$. The magnitude depends on the account scale, turnover, and stated cost parameters and does not imply that costs dominate performance in this experiment. Its direction is consistent with the transition equation because activating costs lowers wealth for an unchanged trade sequence.
+
+\subsection{PPO tuning study}
+
+Moderate turnover regularization produced the highest development Sharpe ratio among the tested PPO configurations, while the lowest final exploration scale produced the highest return. The comparison covers the relaxed default schedule, two lower final exploration levels, two turnover penalties, and a long-only variant. Figure~\ref{fig:ppo-tuning} reports the wealth paths, and Table~\ref{tab:ppo-tuning} provides the summary metrics.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\textwidth]{figures/ppo_tuning_wealth.png}
+  \caption{Corrected 2024 PPO tuning comparison. The moderate turnover penalty achieves the highest Sharpe ratio and smallest drawdown among the tested PPO configurations, while the lower-noise \texttt{sigma\_final\_035} variant achieves the highest return.}
+  \label{fig:ppo-tuning}
+\end{figure}
+
+\input{tables/ppo_tuning.tex}
+
+Lowering the final exploration scale from $0.70$ to $0.35$ increased return from $0.2053$ to $0.2261$ and Sharpe ratio from $1.8951$ to $2.0693$. The intermediate $0.50$ schedule did not retain that gain. A turnover penalty of $0.0006$ produced the highest Sharpe ratio, $2.0770$, and the smallest drawdown, $-0.0571$, whereas the $0.001$ penalty reduced both return and Sharpe. Long-only PPO also underperformed the relaxed reference. These results favor moderate regularization within the tested settings, but the comparison uses one seed and serves model development rather than independent confirmation.
+
+\subsection{Scorer component ablation}
+
+The trainable hybrid produced the highest development return and Sharpe ratio among the four scorer configurations. All variants use the same 2015--2023 training split, 2024 evaluation split, seed, and 200-iteration budget. The no-scorer model is the component-free reference. Ridge adds a frozen linear scorer, the frozen blend combines 75\% Ridge and 25\% Portfolio-TCN scores, and the trainable hybrid updates an additional bounded residual scorer jointly with PPO. This sequence separates the effects of adding cross-sectional information, combining scorers, and allowing a residual scorer to learn with the policy.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/scorer_component_ablation.png}
+  \caption{Scorer component ablation on the corrected 2024 development period. Panel (a) compares wealth paths. Panel (b) reports total return, Sharpe ratio, maximum drawdown magnitude, and mean $\ell_1$ turnover; darker cells indicate better within-column performance. External scores are lagged by one trading day before execution.}
+  \label{fig:scorer-ablation}
+\end{figure}
+
+\input{tables/scorer_ablation.tex}
+
+Ridge increased return from $0.2053$ to $0.2294$, but its Sharpe ratio fell and its drawdown increased. The frozen blend raised return to $0.2528$ without recovering the no-scorer Sharpe ratio. The trainable hybrid reached a return of $0.2884$ and a Sharpe ratio of $1.9242$, while the no-scorer model retained the smallest drawdown. The development protocol therefore selected the trainable hybrid as the scorer-enhanced candidate; it does not establish that each added scorer component improves every risk measure.
+
+\input{tables/scorer_behavior.tex}
+
+Table~\ref{tab:scorer-behavior} indicates that the scorer changed which assets PPO preferred, not only how much risky exposure it used. Mean cash increased from $0.0546$ to $0.0682$, so the return gain is not explained by a move toward a lower-cash portfolio. Instead, the trainable hybrid traded more often, raised mean one-way turnover from $0.0549$ to $0.1355$, and allocated more weight to the largest positions. The top-10 long-or-cash weight rose from $0.4093$ to $0.4514$, while the number of positions above 1\% fell from $41.1$ to $36.7$ and the number above 2\% rose from $18.2$ to $21.4$. This pattern is consistent with a portfolio that removes many marginal positions and reallocates toward a smaller set of medium-sized holdings.
+
+The selection diagnostics support treating the scorer as an asset-ranking component. With no scorer, the selection-rank IC, top-$k$ hit rate, and top--bottom spread are defined as zero because no active scorer signal is used. With the trainable hybrid, the mean selection-rank IC is $0.0147$, the top-$k$ hit rate is $0.5211$, and the top--bottom next-return spread is $0.0006$. These values are small, but their positive sign suggests that the scorer gave PPO a weak cross-sectional direction. The higher-return hybrid was therefore accompanied by a less diffuse allocation, higher turnover, light short exposure, and a larger maximum drawdown.
+
+\subsection{Corrected 2025 holdout re-evaluation}
+
+The development-selected trainable hybrid recorded the highest observed 2025 return and Sharpe ratio, while minimum volatility recorded the smallest drawdown. Before the re-evaluation, the scorer bundle, checkpoints, and configuration were frozen, and the selected candidate was not changed in response to the 2025 ranking. Figures~\ref{fig:final-wealth} and~\ref{fig:final-metrics} report the wealth paths and metrics. The comparison is not a fully untouched holdout because the earlier invalid scorer pipeline had already produced 2025 artifacts.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/final_2025_wealth.png}
+  \caption{Corrected 2025 holdout wealth curves for PPO variants and classical baselines. The development-selected trainable hybrid finishes with the highest terminal wealth, while several alternatives remain close over parts of the year.}
+  \label{fig:final-wealth}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/final_2025_metrics.png}
+  \caption{Corrected 2025 holdout metrics. The trainable hybrid has the highest total return and Sharpe ratio, while minimum volatility has the smallest drawdown.}
+  \label{fig:final-metrics}
+\end{figure}
+
+\input{tables/final_2025.tex}
+
+The hybrid returned $0.2385$ with a Sharpe ratio of $1.1872$. Ridge PPO returned $0.2250$ with a Sharpe ratio of $1.1657$, while equal weight returned $0.1841$ with a Sharpe ratio of $1.1189$. Minimum volatility had a drawdown magnitude of $0.1421$, the smallest in the comparison. A paired circular-block bootstrap with 10-day blocks placed the 95\% interval for the hybrid's terminal-wealth advantage over equal weight at approximately $[-0.0535,\,0.1896]$. Because the interval includes zero, the observed ordering is descriptive evidence for this path, not a statistically decisive superiority result.
